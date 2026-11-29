@@ -1,0 +1,292 @@
+---
+# No IAM on the molecule box: the grafana-admin seed publish is skipped (prepare.yml pre-seeded its marker), so the seed is asserted as scaffolding, not a published secret.
+- name: Verify
+  hosts: all
+  become: true
+  vars:
+    mon_user: monitoring
+    data_dir: /var/lib/monitoring
+  tasks:
+    - name: Look up the monitoring service user
+      ansible.builtin.getent:
+        database: passwd
+        key: "{{ mon_user }}"
+
+    - name: monitoring user is a no-login system account
+      vars:
+        pw: "{{ getent_passwd[mon_user] }}"
+      ansible.builtin.assert:
+        that:
+          - pw is defined
+          - pw[5] in ['/usr/sbin/nologin', '/sbin/nologin']
+        fail_msg: "monitoring user missing or has a login shell ({{ pw | default('absent') }})"
+
+    - name: Data dir is a mountpoint (the data EBS volume, not the root disk)
+      ansible.builtin.command: "findmnt -n {{ data_dir }}"
+      changed_when: false
+
+    - name: Read fstab
+      ansible.builtin.slurp:
+        path: /etc/fstab
+      register: fstab_raw
+
+    - name: Mount is persisted in fstab by label, nofail
+      vars:
+        fstab: "{{ fstab_raw.content | b64decode }}"
+      ansible.builtin.assert:
+        that:
+          - "'LABEL=monitoring ' ~ data_dir ~ ' ext4 defaults,nofail 0 2' in fstab"
+        fail_msg: "LABEL=monitoring fstab line missing"
+
+    - name: Stat the component data dirs
+      ansible.builtin.stat:
+        path: "{{ data_dir }}/{{ item }}"
+      loop:
+        - victoriametrics
+        - loki
+        - tempo
+      register: datadirs
+
+    - name: Component data dirs are 0750, owned by monitoring
+      ansible.builtin.assert:
+        that:
+          - item.stat.exists
+          - item.stat.isdir
+          - item.stat.pw_name == mon_user
+          - item.stat.gr_name == mon_user
+          - item.stat.mode == '0750'
+        fail_msg: "{{ item.item }} data dir wrong: {{ item.stat }}"
+      loop: "{{ datadirs.results }}"
+      loop_control:
+        label: "{{ item.item }}"
+
+    - name: Stat the LGTM binaries
+      ansible.builtin.stat:
+        path: "/usr/local/bin/{{ item }}"
+      loop:
+        - victoria-metrics-prod
+        - loki
+        - tempo
+      register: bins
+
+    - name: victoria-metrics-prod + loki + tempo binaries present and executable
+      ansible.builtin.assert:
+        that:
+          - item.stat.exists
+          - item.stat.executable
+        fail_msg: "/usr/local/bin/{{ item.item }} missing or not executable"
+      loop: "{{ bins.results }}"
+      loop_control:
+        label: "{{ item.item }}"
+
+    - name: Stat the component configs
+      ansible.builtin.stat:
+        path: "/etc/monitoring/{{ item }}"
+      loop:
+        - loki.yaml
+        - tempo.yaml
+      register: cfgs
+
+    - name: Component configs exist at 0644
+      ansible.builtin.assert:
+        that:
+          - item.stat.exists
+          - item.stat.mode == '0644'
+        fail_msg: "/etc/monitoring/{{ item.item }} missing or not 0644"
+      loop: "{{ cfgs.results }}"
+      loop_control:
+        label: "{{ item.item }}"
+
+    - name: Read the rendered loki config
+      ansible.builtin.slurp:
+        path: /etc/monitoring/loki.yaml
+      register: loki_raw
+
+    - name: loki.yaml renders port + data-volume paths
+      vars:
+        loki_cfg: "{{ loki_raw.content | b64decode }}"
+      ansible.builtin.assert:
+        that:
+          - "'http_listen_port: 3100' in loki_cfg"
+          - "data_dir ~ '/loki/chunks' in loki_cfg"
+        fail_msg: "loki.yaml missing an expected rendered value"
+
+    - name: Read the rendered tempo config
+      ansible.builtin.slurp:
+        path: /etc/monitoring/tempo.yaml
+      register: tempo_raw
+
+    - name: tempo.yaml renders port + OTLP receivers + data-volume paths
+      vars:
+        tempo_cfg: "{{ tempo_raw.content | b64decode }}"
+      ansible.builtin.assert:
+        that:
+          - "'http_listen_port: 3200' in tempo_cfg"
+          - "'0.0.0.0:4317' in tempo_cfg"
+          - "'0.0.0.0:4318' in tempo_cfg"
+          - "data_dir ~ '/tempo/blocks' in tempo_cfg"
+        fail_msg: "tempo.yaml missing an expected rendered value"
+
+    - name: Stat the unit files
+      ansible.builtin.stat:
+        path: "/etc/systemd/system/{{ item }}.service"
+      loop:
+        - victoriametrics
+        - loki
+        - tempo
+      register: units
+
+    - name: All three unit files exist at 0644
+      ansible.builtin.assert:
+        that:
+          - item.stat.exists
+          - item.stat.mode == '0644'
+        fail_msg: "{{ item.item }}.service missing or not 0644"
+      loop: "{{ units.results }}"
+      loop_control:
+        label: "{{ item.item }}"
+
+    - name: Read the rendered victoriametrics unit
+      ansible.builtin.slurp:
+        path: /etc/systemd/system/victoriametrics.service
+      register: vm_unit_raw
+
+    - name: victoriametrics.service renders user, port and retention
+      vars:
+        vm_unit: "{{ vm_unit_raw.content | b64decode }}"
+      ansible.builtin.assert:
+        that:
+          - "'User=' ~ mon_user in vm_unit"
+          - "'-httpListenAddr=:9090' in vm_unit"
+          - "'-retentionPeriod=30d' in vm_unit"
+          - "'-storageDataPath=' ~ data_dir ~ '/victoriametrics' in vm_unit"
+        fail_msg: "victoriametrics.service missing an expected rendered value"
+
+    - name: Query is-enabled for all services
+      ansible.builtin.command: "systemctl is-enabled {{ item }}"
+      loop: &lgtm_services
+        - victoriametrics
+        - loki
+        - tempo
+        - grafana-server
+      register: is_enabled
+      changed_when: false
+      failed_when: false
+
+    - name: All LGTM services are ENABLED
+      ansible.builtin.assert:
+        that:
+          - item.stdout == 'enabled'
+        fail_msg: "{{ item.item }} not enabled (got '{{ item.stdout }}')"
+      loop: "{{ is_enabled.results }}"
+      loop_control:
+        label: "{{ item.item }}"
+
+    - name: Query is-active for all services
+      ansible.builtin.command: "systemctl is-active {{ item }}"
+      loop: *lgtm_services
+      register: is_active
+      changed_when: false
+      failed_when: false
+
+    - name: All LGTM services are RUNNING
+      ansible.builtin.assert:
+        that:
+          - item.stdout == 'active'
+        fail_msg: "{{ item.item }} not active (got '{{ item.stdout }}')"
+      loop: "{{ is_active.results }}"
+      loop_control:
+        label: "{{ item.item }}"
+
+    - name: Query rpm for the pinned grafana
+      ansible.builtin.command: rpm -q grafana
+      register: grafana_rpm
+      changed_when: false
+
+    - name: Grafana is the PINNED version (never latest)
+      ansible.builtin.assert:
+        that:
+          - "'11.4.0' in grafana_rpm.stdout"
+        fail_msg: "grafana not at pinned 11.4.0 (got '{{ grafana_rpm.stdout }}')"
+
+    - name: Stat grafana provisioning files
+      ansible.builtin.stat:
+        path: "{{ item }}"
+      loop:
+        - /etc/grafana/provisioning/datasources/lgtm.yaml
+        - /etc/grafana/provisioning/dashboards/procal.yaml
+      register: grafana_prov
+
+    - name: Provisioning files are root:grafana 0640
+      ansible.builtin.assert:
+        that:
+          - item.stat.exists
+          - item.stat.pw_name == 'root'
+          - item.stat.gr_name == 'grafana'
+          - item.stat.mode == '0640'
+        fail_msg: "{{ item.item }} wrong: {{ item.stat }}"
+      loop: "{{ grafana_prov.results }}"
+      loop_control:
+        label: "{{ item.item }}"
+
+    - name: Read the rendered datasources
+      ansible.builtin.slurp:
+        path: /etc/grafana/provisioning/datasources/lgtm.yaml
+      register: ds_raw
+
+    - name: All four datasources point at the local LGTM ports / right region
+      vars:
+        ds: "{{ ds_raw.content | b64decode }}"
+      ansible.builtin.assert:
+        that:
+          - "'http://localhost:9090' in ds"
+          - "'http://localhost:3100' in ds"
+          - "'http://localhost:3200' in ds"
+          - "'defaultRegion: ap-southeast-3' in ds"
+        fail_msg: "datasources missing an expected rendered value"
+
+    - name: Stat the dashboards dir + boots dashboard
+      ansible.builtin.stat:
+        path: "{{ item }}"
+      loop:
+        - /var/lib/grafana/dashboards
+        - /var/lib/grafana/dashboards/boots.json
+      register: dashboards
+
+    - name: Dashboards dir + boots dashboard exist, owned by grafana
+      ansible.builtin.assert:
+        that:
+          - item.stat.exists
+          - item.stat.pw_name == 'grafana'
+          - item.stat.gr_name == 'grafana'
+        fail_msg: "{{ item.item }} wrong: {{ item.stat }}"
+      loop: "{{ dashboards.results }}"
+      loop_control:
+        label: "{{ item.item }}"
+
+    - name: Stat the admin seed script
+      ansible.builtin.stat:
+        path: /usr/local/bin/seed-grafana-admin.sh
+      register: seed
+
+    - name: Seed script is present and executable (0755)
+      ansible.builtin.assert:
+        that:
+          - seed.stat.exists
+          - seed.stat.mode == '0755'
+        fail_msg: "seed-grafana-admin.sh missing or not 0755"
+
+    - name: Read the rendered seed script
+      ansible.builtin.slurp:
+        path: /usr/local/bin/seed-grafana-admin.sh
+      register: seed_raw
+
+    - name: Seed script targets the right secret + marker on the data volume
+      vars:
+        ssh_seed: "{{ seed_raw.content | b64decode }}"
+      ansible.builtin.assert:
+        that:
+          - "'procal/g1/shared/grafana' in ssh_seed"
+          - "'put-secret-value' in ssh_seed"
+          - "data_dir ~ '/grafana-seed.done' in ssh_seed"
+        fail_msg: "seed-grafana-admin.sh missing secret id / publish call / marker path"

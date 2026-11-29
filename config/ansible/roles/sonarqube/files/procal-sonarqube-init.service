@@ -1,0 +1,13 @@
+[Unit]
+Description=Procal sonarqube boot-time init (random DB password + sonar.properties render)
+After=network-online.target postgresql.service
+Wants=network-online.target postgresql.service
+Before=sonarqube.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/local/bin/procal-sonarqube-init.sh
+
+[Install]
+WantedBy=multi-user.target

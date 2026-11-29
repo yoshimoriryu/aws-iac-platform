@@ -1,0 +1,15 @@
+# Example values only. Copy to terraform.tfvars and adjust for your environment.
+region                  = "ap-southeast-3"
+application             = "procal"
+group_name              = "g1"
+environment             = "prd"
+permission_boundary_arn = "arn:aws:iam::123456789012:policy/LearnerRoleBoundary-Ch1"
+instance_type           = "t4g.small"
+
+asg_min_size         = 1
+asg_max_size         = 1
+asg_desired_capacity = 1
+
+domain_name         = "procal-g1.example.com"
+domain_zone_id      = "Z0123456789ABCDEFGHIJ"
+enable_asg_schedule = true

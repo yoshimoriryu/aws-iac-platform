@@ -1,0 +1,7 @@
+---
+# dora role defaults
+dora_user: procal
+dora_group: procal
+dora_home: /opt/procal-dora
+dora_env_file: /etc/procal-dora.env
+dora_port: 80

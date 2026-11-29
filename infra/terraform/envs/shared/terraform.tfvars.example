@@ -1,0 +1,39 @@
+# Example values only. Copy to terraform.tfvars and adjust for your environment.
+application = "procal"
+group_name  = "g1"
+environment = "shared"
+region      = "ap-southeast-3"
+
+vpc_id              = "vpc-0123456789abcdef0"
+vpc_cidr            = "10.1.0.0/20"
+internet_gateway_id = "igw-0123456789abcdef0"
+
+# Free /26 in the shared VPC: prd uses 10.1.0.x, atlantis/prd-public 10.1.1.x,
+# dev 10.1.2.x, stg 10.1.3.x. 10.1.4.0/26 is unused.
+availability_zone   = "ap-southeast-3b"
+tooling_subnet_cidr = "10.1.4.0/26"
+
+permission_boundary_arn = "arn:aws:iam::123456789012:policy/LearnerRoleBoundary-Ch1"
+
+# DNS: records land in the group zone (same zone id the app envs use);
+# <svc>.<env>.<zone> convention -> sonar.shared.procal-g1.example.com.
+domain_name    = "shared.procal-g1.example.com"
+domain_zone_id = "Z0123456789ABCDEFGHIJ"
+
+# Pinned 2026-07-03 to the ImageId both boxes were already running (read live
+# via describe-instances) — freezes them on their current AL2023 so AWS
+# publishing a new one no longer replaces them. Bump deliberately via PR.
+monitoring_ami_id = "ami-0123456789abcdef0"
+runner_ami_id     = "ami-0123456789abcdef0"
+ai_ami_id         = "ami-0123456789abcdef0"
+
+# Off-hours stop/start back ON for monitoring + sonarqube (2026-07-15, cost:
+# they were 24/7 at ~$31/box/mo — the single biggest line in the group's
+# estimate). Tighter window than the old default: stop 21:00 instead of 20:00,
+# start 08:00; MON-FRI crons mean Fri 21:00 -> Mon 08:00 stays off all weekend.
+# The RUNNER stays exempt (runner_scheduled defaults false): ALL infra CI runs
+# on it now — a stopped runner fails every night/weekend pipeline.
+# Overnight gap to know about: monitoring stopped = prd telemetry (9090/4318)
+# has nowhere to land 21:00-08:00; accepted for the lab.
+enable_scheduler = true
+stop_schedule    = "cron(0 21 ? * MON-FRI *)"

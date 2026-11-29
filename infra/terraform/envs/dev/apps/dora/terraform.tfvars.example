@@ -1,0 +1,31 @@
+# Example values only. Copy to terraform.tfvars and adjust for your environment.
+region                  = "ap-southeast-3"
+application             = "procal"
+group_name              = "g1"
+environment             = "dev"
+permission_boundary_arn = "arn:aws:iam::123456789012:policy/LearnerRoleBoundary-Ch1"
+instance_type           = "t4g.micro"
+
+asg_min_size         = 1
+asg_max_size         = 1
+asg_desired_capacity = 1
+
+domain_name    = "dev.procal-g1.example.com"
+domain_zone_id = "Z0123456789ABCDEFGHIJ"
+
+listener_rule_priority = 10
+
+enable_asg_schedule = true
+
+# --- Dora runtime config (published to SSM /procal/g1/<env>/dora/config/*) ---
+# rds_host is no longer set here; it comes from the shared layer's rds_endpoint
+# output via remote_state (host portion of endpoint).
+# https scheme: maps terminates TLS at its ALB and 301-redirects plain HTTP.
+maps_url = "https://maps.dev.procal-g1.example.com"
+
+bootstrap_admin_email    = "user@example.com"
+bootstrap_admin_name     = "Example User"
+bootstrap_pm_email       = "user@example.com"
+bootstrap_pm_name        = "Example User"
+bootstrap_approver_email = "user@example.com"
+bootstrap_approver_name  = "Example User"

@@ -1,0 +1,14 @@
+# Example values only. Copy to terraform.tfvars and adjust for your environment.
+region = "ap-southeast-3"
+group  = "g1"
+owner  = "Ch3-Group1"
+
+vpc_id = "vpc-0123456789abcdef0"
+
+# Shared blocks in the VPC (10.1.0.0/20). 10.1.4.0/26 is taken by another team's
+# subnet, so public subnets live in 10.1.5.x; alb-private stay in 10.1.4.64/.96.
+# NAT lives in public-3b.
+public_subnet_cidr_3a      = "10.1.5.0/27"
+public_subnet_cidr_3b      = "10.1.5.32/27"
+alb_private_subnet_cidr_3a = "10.1.4.64/27"
+alb_private_subnet_cidr_3b = "10.1.4.96/27"

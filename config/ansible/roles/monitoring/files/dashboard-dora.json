@@ -1,0 +1,434 @@
+{
+  "title": "Procal \u2014 dora",
+  "uid": "procal-dora",
+  "schemaVersion": 39,
+  "refresh": "1m",
+  "time": {
+    "from": "now-6h",
+    "to": "now"
+  },
+  "panels": [
+    {
+      "type": "row",
+      "title": "Env health (healthy hosts behind ALB)",
+      "gridPos": {
+        "h": 1,
+        "w": 24,
+        "x": 0,
+        "y": 0
+      },
+      "panels": []
+    },
+    {
+      "type": "stat",
+      "title": "dora dev",
+      "gridPos": {
+        "h": 4,
+        "w": 4,
+        "x": 0,
+        "y": 1
+      },
+      "datasource": {
+        "type": "cloudwatch",
+        "uid": "cloudwatch"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "namespace": "AWS/ApplicationELB",
+          "metricName": "HealthyHostCount",
+          "dimensions": {
+            "TargetGroup": "targetgroup/procal-g1-dev-dora-tg/cb838c168d2b0254",
+            "LoadBalancer": "app/procal-g1-nonprod-dora-alb/31d78e248cb9981b"
+          },
+          "statistic": "Minimum",
+          "period": "60",
+          "region": "ap-southeast-3",
+          "metricQueryType": 0,
+          "metricEditorMode": 0,
+          "matchExact": true,
+          "queryMode": "Metrics",
+          "id": "",
+          "expression": "",
+          "alias": ""
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "noValue": "OFF",
+          "mappings": [
+            {
+              "type": "value",
+              "options": {
+                "0": {
+                  "text": "DOWN",
+                  "color": "red"
+                }
+              }
+            }
+          ],
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "red",
+                "value": null
+              },
+              {
+                "color": "green",
+                "value": 1
+              }
+            ]
+          }
+        }
+      }
+    },
+    {
+      "type": "stat",
+      "title": "dora stg",
+      "gridPos": {
+        "h": 4,
+        "w": 4,
+        "x": 4,
+        "y": 1
+      },
+      "datasource": {
+        "type": "cloudwatch",
+        "uid": "cloudwatch"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "namespace": "AWS/ApplicationELB",
+          "metricName": "HealthyHostCount",
+          "dimensions": {
+            "TargetGroup": "targetgroup/procal-g1-stg-dora-tg/ea701d3ae4cb99ea",
+            "LoadBalancer": "app/procal-g1-nonprod-dora-alb/31d78e248cb9981b"
+          },
+          "statistic": "Minimum",
+          "period": "60",
+          "region": "ap-southeast-3",
+          "metricQueryType": 0,
+          "metricEditorMode": 0,
+          "matchExact": true,
+          "queryMode": "Metrics",
+          "id": "",
+          "expression": "",
+          "alias": ""
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "noValue": "OFF",
+          "mappings": [
+            {
+              "type": "value",
+              "options": {
+                "0": {
+                  "text": "DOWN",
+                  "color": "red"
+                }
+              }
+            }
+          ],
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "red",
+                "value": null
+              },
+              {
+                "color": "green",
+                "value": 1
+              }
+            ]
+          }
+        }
+      }
+    },
+    {
+      "type": "stat",
+      "title": "dora prd",
+      "gridPos": {
+        "h": 4,
+        "w": 4,
+        "x": 8,
+        "y": 1
+      },
+      "datasource": {
+        "type": "cloudwatch",
+        "uid": "cloudwatch"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "namespace": "AWS/ApplicationELB",
+          "metricName": "HealthyHostCount",
+          "dimensions": {
+            "TargetGroup": "targetgroup/procal-g1-prd-dora-tg/857408edc6862533",
+            "LoadBalancer": "app/procal-g1-prd-dora-alb/3df921356457e6c7"
+          },
+          "statistic": "Minimum",
+          "period": "60",
+          "region": "ap-southeast-3",
+          "metricQueryType": 0,
+          "metricEditorMode": 0,
+          "matchExact": true,
+          "queryMode": "Metrics",
+          "id": "",
+          "expression": "",
+          "alias": ""
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "noValue": "OFF",
+          "mappings": [
+            {
+              "type": "value",
+              "options": {
+                "0": {
+                  "text": "DOWN",
+                  "color": "red"
+                }
+              }
+            }
+          ],
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "red",
+                "value": null
+              },
+              {
+                "color": "green",
+                "value": 1
+              }
+            ]
+          }
+        }
+      }
+    },
+    {
+      "type": "row",
+      "title": "prd \u2014 deep monitoring",
+      "gridPos": {
+        "h": 1,
+        "w": 24,
+        "x": 0,
+        "y": 5
+      },
+      "panels": []
+    },
+    {
+      "type": "timeseries",
+      "title": "Requests /min (prd)",
+      "gridPos": {
+        "h": 8,
+        "w": 8,
+        "x": 0,
+        "y": 6
+      },
+      "datasource": {
+        "type": "cloudwatch",
+        "uid": "cloudwatch"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "namespace": "AWS/ApplicationELB",
+          "metricName": "RequestCount",
+          "dimensions": {
+            "TargetGroup": "targetgroup/procal-g1-prd-dora-tg/857408edc6862533",
+            "LoadBalancer": "app/procal-g1-prd-dora-alb/3df921356457e6c7"
+          },
+          "statistic": "Sum",
+          "period": "60",
+          "region": "ap-southeast-3",
+          "metricQueryType": 0,
+          "metricEditorMode": 0,
+          "matchExact": true,
+          "queryMode": "Metrics",
+          "id": "",
+          "expression": "",
+          "alias": "",
+          "label": "requests"
+        }
+      ]
+    },
+    {
+      "type": "timeseries",
+      "title": "5xx (prd) \u2014 target + ALB",
+      "gridPos": {
+        "h": 8,
+        "w": 8,
+        "x": 8,
+        "y": 6
+      },
+      "datasource": {
+        "type": "cloudwatch",
+        "uid": "cloudwatch"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "namespace": "AWS/ApplicationELB",
+          "metricName": "HTTPCode_Target_5XX_Count",
+          "dimensions": {
+            "TargetGroup": "targetgroup/procal-g1-prd-dora-tg/857408edc6862533",
+            "LoadBalancer": "app/procal-g1-prd-dora-alb/3df921356457e6c7"
+          },
+          "statistic": "Sum",
+          "period": "60",
+          "region": "ap-southeast-3",
+          "metricQueryType": 0,
+          "metricEditorMode": 0,
+          "matchExact": true,
+          "queryMode": "Metrics",
+          "id": "",
+          "expression": "",
+          "alias": "",
+          "label": "target 5xx"
+        },
+        {
+          "refId": "B",
+          "namespace": "AWS/ApplicationELB",
+          "metricName": "HTTPCode_ELB_5XX_Count",
+          "dimensions": {
+            "LoadBalancer": "app/procal-g1-prd-dora-alb/3df921356457e6c7"
+          },
+          "statistic": "Sum",
+          "period": "60",
+          "region": "ap-southeast-3",
+          "metricQueryType": 0,
+          "metricEditorMode": 0,
+          "matchExact": true,
+          "queryMode": "Metrics",
+          "id": "",
+          "expression": "",
+          "alias": "",
+          "label": "alb 5xx"
+        }
+      ]
+    },
+    {
+      "type": "timeseries",
+      "title": "Target response time p95 (prd)",
+      "gridPos": {
+        "h": 8,
+        "w": 8,
+        "x": 16,
+        "y": 6
+      },
+      "datasource": {
+        "type": "cloudwatch",
+        "uid": "cloudwatch"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "namespace": "AWS/ApplicationELB",
+          "metricName": "TargetResponseTime",
+          "dimensions": {
+            "TargetGroup": "targetgroup/procal-g1-prd-dora-tg/857408edc6862533",
+            "LoadBalancer": "app/procal-g1-prd-dora-alb/3df921356457e6c7"
+          },
+          "statistic": "p95",
+          "period": "60",
+          "region": "ap-southeast-3",
+          "metricQueryType": 0,
+          "metricEditorMode": 0,
+          "matchExact": true,
+          "queryMode": "Metrics",
+          "id": "",
+          "expression": "",
+          "alias": "",
+          "label": "p95"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "s"
+        }
+      }
+    },
+    {
+      "type": "timeseries",
+      "title": "Unhealthy hosts (all envs)",
+      "gridPos": {
+        "h": 7,
+        "w": 24,
+        "x": 0,
+        "y": 14
+      },
+      "datasource": {
+        "type": "cloudwatch",
+        "uid": "cloudwatch"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "namespace": "AWS/ApplicationELB",
+          "metricName": "UnHealthyHostCount",
+          "dimensions": {
+            "TargetGroup": "targetgroup/procal-g1-dev-dora-tg/cb838c168d2b0254",
+            "LoadBalancer": "app/procal-g1-nonprod-dora-alb/31d78e248cb9981b"
+          },
+          "statistic": "Maximum",
+          "period": "60",
+          "region": "ap-southeast-3",
+          "metricQueryType": 0,
+          "metricEditorMode": 0,
+          "matchExact": true,
+          "queryMode": "Metrics",
+          "id": "",
+          "expression": "",
+          "alias": "",
+          "label": "dev"
+        },
+        {
+          "refId": "B",
+          "namespace": "AWS/ApplicationELB",
+          "metricName": "UnHealthyHostCount",
+          "dimensions": {
+            "TargetGroup": "targetgroup/procal-g1-stg-dora-tg/ea701d3ae4cb99ea",
+            "LoadBalancer": "app/procal-g1-nonprod-dora-alb/31d78e248cb9981b"
+          },
+          "statistic": "Maximum",
+          "period": "60",
+          "region": "ap-southeast-3",
+          "metricQueryType": 0,
+          "metricEditorMode": 0,
+          "matchExact": true,
+          "queryMode": "Metrics",
+          "id": "",
+          "expression": "",
+          "alias": "",
+          "label": "stg"
+        },
+        {
+          "refId": "C",
+          "namespace": "AWS/ApplicationELB",
+          "metricName": "UnHealthyHostCount",
+          "dimensions": {
+            "TargetGroup": "targetgroup/procal-g1-prd-dora-tg/857408edc6862533",
+            "LoadBalancer": "app/procal-g1-prd-dora-alb/3df921356457e6c7"
+          },
+          "statistic": "Maximum",
+          "period": "60",
+          "region": "ap-southeast-3",
+          "metricQueryType": 0,
+          "metricEditorMode": 0,
+          "matchExact": true,
+          "queryMode": "Metrics",
+          "id": "",
+          "expression": "",
+          "alias": "",
+          "label": "prd"
+        }
+      ]
+    }
+  ]
+}

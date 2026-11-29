@@ -1,0 +1,23 @@
+# Managed by Ansible (standards role) - do not edit by hand.
+# Chrony configuration for the golden AMI.
+
+# Prefer the cloud-local time service (link-local, no internet egress needed).
+server {{ chrony_primary_server }} prefer iburst minpoll 4 maxpoll 4
+
+# Fallback pools.
+{% for pool in chrony_fallback_pools %}
+pool {{ pool }} iburst
+{% endfor %}
+
+# Record the rate at which the system clock gains/loses time.
+driftfile /var/lib/chrony/chrony.drift
+
+# Allow chrony to step the clock on startup if the offset is large
+# (common on freshly booted cloud instances).
+makestep 1.0 3
+
+# Enable kernel synchronisation of the real-time clock.
+rtcsync
+
+# Log directory.
+logdir /var/log/chrony

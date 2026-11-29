@@ -1,0 +1,22 @@
+# sonar.properties — BAKED copy (managed by ansible, sonarqube role).
+#
+# This file intentionally carries NO jdbc password: the procal-sonarqube-init
+# oneshot rewrites the WHOLE file at first boot with a per-box random password
+# (see procal-sonarqube-init.sh). Keep the two renderings in sync.
+#
+# Heap caps are sized for a 4GB t4g.medium box sharing RAM with postgres.
+
+# --- JDBC (on-box PostgreSQL) ---
+sonar.jdbc.url=jdbc:postgresql://127.0.0.1:5432/{{ sonarqube_db_name }}
+sonar.jdbc.username={{ sonarqube_db_user }}
+
+# --- Web ---
+sonar.web.host=0.0.0.0
+sonar.web.port={{ sonarqube_port }}
+sonar.web.javaOpts={{ sonarqube_web_javaopts }}
+
+# --- Compute Engine ---
+sonar.ce.javaOpts={{ sonarqube_ce_javaopts }}
+
+# --- Embedded Elasticsearch ---
+sonar.search.javaOpts={{ sonarqube_search_javaopts }}

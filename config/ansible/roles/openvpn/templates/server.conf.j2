@@ -1,0 +1,35 @@
+# Managed by ansible (roles/openvpn). Split-tunnel OpenVPN server: clients
+# get a 10.99.0.0/24 address and ONLY the VPC route — their internet stays
+# on their own uplink.
+port {{ openvpn_port }}
+proto {{ openvpn_proto }}
+dev tun
+topology subnet
+server {{ openvpn_client_subnet }} {{ openvpn_client_netmask }}
+push "route {{ openvpn_vpc_route_net }} {{ openvpn_vpc_route_netmask }}"
+# Split-horizon DNS (infra !80/!81): internal records live in a PRIVATE
+# Route53 zone now — public DNS returns NXDOMAIN for them. Push the VPC
+# resolver + domain so clients resolve procal names through the tunnel
+# (split-DNS: only this domain; everything else stays on the client's own
+# resolvers).
+push "dhcp-option DNS {{ openvpn_vpc_dns | default('10.1.0.2') }}"
+push "dhcp-option DOMAIN procal-g1.example.com"
+
+ca {{ openvpn_easyrsa_dir }}/pki/ca.crt
+cert {{ openvpn_easyrsa_dir }}/pki/issued/server.crt
+key {{ openvpn_easyrsa_dir }}/pki/private/server.key
+dh none
+tls-crypt /etc/openvpn/server/tc.key
+remote-cert-tls client
+data-ciphers AES-256-GCM:CHACHA20-POLY1305
+auth SHA256
+
+keepalive 10 120
+persist-key
+persist-tun
+user nobody
+group nogroup
+explicit-exit-notify 1
+
+status /var/log/openvpn-status.log
+verb 3

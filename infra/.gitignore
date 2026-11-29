@@ -1,0 +1,44 @@
+# --- Terraform ---
+# tfvars are NOT committed: copy terraform.tfvars.example to terraform.tfvars.
+# NEVER put secrets in tfvars; supply those via TF_VAR_* / Secrets Manager.
+.terraform/
+**/.terraform/
+*.tfstate
+*.tfstate.*
+**/terraform.tfstate
+.terraform.lock.hcl
+**/.terraform.lock.hcl
+crash.log
+
+# Build/app artifacts
+/artifacts/
+node_modules/
+dist/
+target/
+*.class
+*.py[cod]
+*.jar
+*.log
+*.app
+*.exe
+*.war
+
+# Editors / OS
+.idea/
+.DS_Store
+Thumbs.db
+
+# Test reports
+TEST*.xml
+
+# Large media
+*.mp4
+*.tiff
+*.avi
+*.flv
+*.mov
+*.wmv
+
+# Misc
+aws-architecture.*
+terraform.tfvars

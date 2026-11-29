@@ -1,0 +1,7 @@
+---
+- name: Build maps golden AMI
+  hosts: all
+  become: true
+  roles:
+    - role: maps
+      tags: [maps]

@@ -1,0 +1,77 @@
+---
+# Molecule scenario for the `dora` role — EC2 driver (real Graviton instance).
+#
+# Launches ONE real arm64 EC2 in the procal-g1 VPC's public subnet, converges
+# `python` + `dora` (mirroring ansible/playbooks/dora.yml), asserts the dora
+# contracts with verify.yml, then terminates the instance + ephemeral SG/key.
+# This is the high-fidelity gate: true arm64 wheels, real systemd/cgroups,
+# real cloud-init — the same substrate the packer bake uses.
+#
+# Requires valid AWS creds for account 123456789012 (e.g. `aws sso login`).
+# The create/destroy/prepare playbooks in this dir come from the molecule ec2
+# driver; only molecule.yml + converge.yml + verify.yml are ours.
+#
+# Run:  export PATH="$PWD/.molvenv/bin:$PATH"
+#       cd ansible/roles/dora && molecule test
+#       molecule converge && molecule verify   # iterate on a live box
+#       molecule destroy                        # ALWAYS tear down when done
+dependency:
+  name: galaxy
+  enabled: false
+
+driver:
+  name: ec2
+
+platforms:
+  - name: dora-molecule
+    # Base AMI (arm64, hardened) published by A to SSM /procal/g1/ami/base.
+    # CI (.molecule_setup) fetches it via `aws ssm get-parameter --name
+    # /procal/g1/ami/base` and exports MOLECULE_AMI; molecule interpolates it
+    # here, so this always tracks the current base AMI rather than a stale pin.
+    image: "${MOLECULE_AMI}"
+    # MUST be arm64 (t4g) to match the Graviton base AMI — an x86 type here
+    # (the driver default t3a.medium) fails to boot the arm64 image.
+    instance_type: t4g.small
+    region: ap-southeast-3
+    # procal-g1-public-3a — our group's public subnet (auto-assigns a public IP
+    # so molecule can SSH in). Not a private/ALB subnet (those are unreachable
+    # without the VPN box that does not exist yet).
+    vpc_subnet_id: subnet-0123456789abcdef0
+    # Connect as the AMI's existing cloud user rather than a fresh cloud-init
+    # user, to avoid any CIS sshd AllowUsers restriction on the hardened base.
+    ssh_user: ubuntu
+    boot_wait_seconds: 60
+    tags:
+      Name: molecule-dora-test
+      ManagedBy: molecule
+      Purpose: dora-role-ci
+
+provisioner:
+  name: ansible
+  env:
+    # dora role depends on the sibling `python` role. MOLECULE_PROJECT_DIRECTORY
+    # is the role dir (ansible/roles/dora), so its parent is the repo roles dir.
+    ANSIBLE_ROLES_PATH: "${MOLECULE_PROJECT_DIRECTORY}/.."
+  playbooks:
+    converge: converge.yml
+    verify: verify.yml
+
+verifier:
+  name: ansible
+  # `idempotence` enforced (explicit sequence below). The role is
+  # fully idempotent: unit-file reloads run via the `reload systemd` handler
+  # (notified only on change) + a `meta: flush_handlers` before enable, so a
+  # second converge is 0-changed.
+
+# explicit sequence: no cleanup.yml exists and molecule fails "missing" actions
+scenario:
+  test_sequence:
+    - dependency
+    - destroy
+    - syntax
+    - create
+    - prepare
+    - converge
+    - idempotence
+    - verify
+    - destroy

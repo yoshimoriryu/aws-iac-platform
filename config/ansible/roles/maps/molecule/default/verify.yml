@@ -1,0 +1,116 @@
+---
+- name: Verify maps role outputs
+  hosts: all
+  become: true
+  gather_facts: false
+
+  tasks:
+    # ---------------- runtime (node) ----------------
+    - name: node is on PATH
+      ansible.builtin.command: node --version
+      changed_when: false
+
+    - name: nodejs package installed
+      ansible.builtin.command: dpkg-query -W -f=${Status} nodejs
+      register: nodejs_pkg
+      changed_when: false
+      failed_when: "'install ok installed' not in nodejs_pkg.stdout"
+
+    - name: node major version is 22 (NodeSource setup_22.x)
+      ansible.builtin.shell: node -v | grep -Eo '^v[0-9]+' | tr -d v
+      register: node_major
+      changed_when: false
+
+    - name: assert node major version
+      ansible.builtin.assert:
+        that: node_major.stdout | int == 22
+
+    # ---------------- app user / group / dir ----------------
+    - name: maps user exists
+      ansible.builtin.command: getent passwd procal-maps
+      changed_when: false
+
+    - name: maps group exists
+      ansible.builtin.command: getent group procal-maps
+      changed_when: false
+
+    - name: /opt/procal-maps stat
+      ansible.builtin.stat:
+        path: /opt/procal-maps
+      register: app_dir
+
+    - name: assert app dir owned by procal-maps
+      ansible.builtin.assert:
+        that:
+          - app_dir.stat.exists
+          - app_dir.stat.isdir
+          - app_dir.stat.pw_name == "procal-maps"
+          - app_dir.stat.gr_name == "procal-maps"
+
+    # ---------------- boot script ----------------
+    - name: boot script installed
+      ansible.builtin.stat:
+        path: /usr/local/bin/procal-maps-boot.sh
+      register: boot_script
+
+    - name: assert boot script exists + is executable
+      ansible.builtin.assert:
+        that:
+          - boot_script.stat.exists
+          - boot_script.stat.mode == "0755"
+          - boot_script.stat.pw_name == "root"
+          - boot_script.stat.gr_name == "root"
+
+    # ---------------- systemd units ----------------
+    - name: boot systemd unit installed
+      ansible.builtin.stat:
+        path: /etc/systemd/system/procal-maps-boot.service
+      register: boot_unit
+
+    - name: assert boot unit installed with correct mode/owner
+      ansible.builtin.assert:
+        that:
+          - boot_unit.stat.exists
+          - boot_unit.stat.mode == "0644"
+          - boot_unit.stat.pw_name == "root"
+          - boot_unit.stat.gr_name == "root"
+
+    - name: app systemd unit installed
+      ansible.builtin.stat:
+        path: /etc/systemd/system/procal-maps.service
+      register: app_unit
+
+    - name: assert app unit installed with correct mode/owner
+      ansible.builtin.assert:
+        that:
+          - app_unit.stat.exists
+          - app_unit.stat.mode == "0644"
+          - app_unit.stat.pw_name == "root"
+          - app_unit.stat.gr_name == "root"
+
+    - name: app unit ordering references boot unit
+      ansible.builtin.command: systemctl cat procal-maps.service
+      register: app_unit_body
+      changed_when: false
+
+    - name: assert app unit orders after boot unit
+      ansible.builtin.assert:
+        that:
+          - "'Requires=procal-maps-boot.service' in app_unit_body.stdout"
+          - "'After=' in app_unit_body.stdout"
+          - "'procal-maps-boot.service' in app_unit_body.stdout"
+          - "'User=procal-maps' in app_unit_body.stdout"
+          - "'EnvironmentFile=/etc/procal-maps.env' in app_unit_body.stdout"
+
+    # ---------------- enable state ----------------
+    - name: boot unit is enabled
+      ansible.builtin.command: systemctl is-enabled procal-maps-boot.service
+      register: boot_enabled
+      changed_when: false
+      failed_when: boot_enabled.stdout | trim != "enabled"
+
+    - name: app unit is enabled
+      ansible.builtin.command: systemctl is-enabled procal-maps.service
+      register: app_enabled
+      changed_when: false
+      failed_when: app_enabled.stdout | trim != "enabled"

@@ -1,0 +1,31 @@
+#!/usr/bin/env bash
+# procal-dora-migrate — one-shot DB schema migration + bootstrap seed for dora.
+#
+# WHY on-box: RDS is only reachable from inside dora-sg, so migrate/seed cannot
+# run in build CI or on the runner — it must run on a dora instance, which has
+# the env file (RDS_HOST, SECRET_NAME) and the IAM instance profile that lets
+# the app fetch DB creds from Secrets Manager.
+#
+# WHEN: once per env after the first deploy, and after any release that carries
+# a new alembic revision. `alembic upgrade head` is a no-op when already at head;
+# seed.py upserts. Do NOT fan this across the whole ASG — run it on ONE box.
+#
+# TRIGGER (from outside, against a single instance):
+#   aws ssm send-command --region {{ aws_region | default('ap-southeast-3') }} \
+#     --document-name AWS-RunShellScript --max-concurrency 1 \
+#     --targets 'Key=tag:Name,Values=procal-g1-<env>-dora' \
+#     --parameters 'commands=["/usr/local/bin/procal-dora-migrate"]'
+set -euo pipefail
+
+cd {{ dora_home }}
+set -a
+. {{ dora_env_file }}
+set +a
+
+echo "[procal-dora-migrate] alembic upgrade head"
+{{ dora_home }}/.venv/bin/python -m alembic upgrade head
+
+echo "[procal-dora-migrate] seed"
+{{ dora_home }}/.venv/bin/python seed.py
+
+echo "[procal-dora-migrate] done"

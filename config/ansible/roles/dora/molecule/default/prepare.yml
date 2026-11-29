@@ -1,0 +1,32 @@
+---
+- name: Prepare
+  hosts: all
+  gather_facts: false
+  tasks:
+    - name: Quiesce apt — unattended-upgrades races molecule's first apt on fresh boots
+      ansible.builtin.systemd:
+        name: "{{ item }}"
+        state: stopped
+        enabled: false
+      loop:
+        - unattended-upgrades.service
+        - apt-daily.timer
+        - apt-daily-upgrade.timer
+      failed_when: false
+      become: true
+
+    - name: Wait for in-flight dpkg locks to release
+      ansible.builtin.command: fuser /var/lib/dpkg/lock-frontend /var/lib/dpkg/lock
+      register: dpkg_lock
+      until: dpkg_lock.rc != 0
+      retries: 60
+      delay: 5
+      changed_when: false
+      failed_when: false
+      become: true
+
+    - name: Make sure python3 is installed
+      ansible.builtin.package:
+        name: python3
+        state: present
+      become: true

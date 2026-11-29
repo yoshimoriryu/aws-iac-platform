@@ -1,0 +1,26 @@
+[Unit]
+Description=SonarQube Community Build (all-in-one: web + ce + embedded ES)
+After=network-online.target postgresql.service
+Wants=network-online.target postgresql.service
+# Only start after the init oneshot has set the DB password + rendered
+# sonar.properties (the baked properties file has no password).
+Requires=procal-sonarqube-init.service
+After=procal-sonarqube-init.service
+
+[Service]
+Type=simple
+User={{ sonarqube_user }}
+Group={{ sonarqube_group }}
+WorkingDirectory={{ sonarqube_home }}
+# The launcher jar is the arch-independent entrypoint (the bin/linux-x86-64
+# sonar.sh wrapper is x86-only — useless on arm64). sonar-application.jar is a
+# bake-time symlink to the versioned jar, so this unit is version-agnostic.
+ExecStart=/usr/bin/java -jar {{ sonarqube_home }}/lib/sonar-application.jar
+Restart=on-failure
+RestartSec=5
+# Embedded Elasticsearch bootstrap-check requirements.
+LimitNOFILE=131072
+LimitNPROC=8192
+
+[Install]
+WantedBy=multi-user.target

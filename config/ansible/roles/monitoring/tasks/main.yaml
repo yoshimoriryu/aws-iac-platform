@@ -1,0 +1,212 @@
+---
+# LGTM stack, AL2023 arm64, native binaries. Idempotent: downloads and the
+# filesystem format are guarded; config changes notify restarts. Uses only
+# ansible.builtin so plain ansible-core on the box is enough.
+
+- name: Install packages
+  ansible.builtin.dnf:
+    name:
+      - unzip
+      - tar
+    state: present
+
+# ---- data volume (EBS /dev/sdf) — survives box replacement -------------------
+
+- name: Check data device filesystem
+  ansible.builtin.command: blkid -o value -s TYPE {{ monitoring_data_device }}
+  register: data_fs
+  changed_when: false
+  failed_when: false
+
+- name: Format data device (first boot only)
+  ansible.builtin.command: mkfs.ext4 -L monitoring {{ monitoring_data_device }}
+  when: data_fs.stdout == ""
+
+- name: Create data mountpoint
+  ansible.builtin.file:
+    path: "{{ monitoring_data_dir }}"
+    state: directory
+    mode: "0755"
+
+- name: Persist mount in fstab
+  ansible.builtin.lineinfile:
+    path: /etc/fstab
+    line: "LABEL=monitoring {{ monitoring_data_dir }} ext4 defaults,nofail 0 2"
+    regexp: "^LABEL=monitoring "
+
+- name: Mount data volume
+  ansible.builtin.command: mount {{ monitoring_data_dir }}
+  register: mount_out
+  changed_when: mount_out.rc == 0
+  failed_when: mount_out.rc not in [0, 32] # 32 = already mounted
+
+- name: Service user
+  ansible.builtin.user:
+    name: monitoring
+    system: true
+    shell: /usr/sbin/nologin
+    create_home: false
+
+- name: Component data dirs
+  ansible.builtin.file:
+    path: "{{ monitoring_data_dir }}/{{ item }}"
+    state: directory
+    owner: monitoring
+    group: monitoring
+    mode: "0750"
+  loop:
+    - victoriametrics
+    - loki
+    - tempo
+
+# ---- binaries (pinned, arm64) -------------------------------------------------
+
+- name: Download + unpack VictoriaMetrics
+  ansible.builtin.unarchive:
+    src: "{{ victoriametrics_url }}"
+    dest: /usr/local/bin
+    remote_src: true
+    creates: /usr/local/bin/victoria-metrics-prod
+
+- name: Check loki binary
+  ansible.builtin.stat:
+    path: /usr/local/bin/loki
+  register: loki_stat
+
+- name: Install Loki
+  when: not loki_stat.stat.exists
+  block:
+    - name: Download Loki
+      ansible.builtin.get_url:
+        url: "{{ loki_url }}"
+        dest: /tmp/loki.zip
+        mode: "0644"
+    - name: Unpack Loki
+      ansible.builtin.unarchive:
+        src: /tmp/loki.zip
+        dest: /usr/local/bin
+        remote_src: true
+    - name: Rename Loki binary
+      ansible.builtin.command: mv /usr/local/bin/loki-linux-arm64 /usr/local/bin/loki
+
+- name: Download + unpack Tempo
+  ansible.builtin.unarchive:
+    src: "{{ tempo_url }}"
+    dest: /usr/local/bin
+    remote_src: true
+    creates: /usr/local/bin/tempo
+    include:
+      - tempo
+
+# ---- configs + units ----------------------------------------------------------
+
+- name: Config dir
+  ansible.builtin.file:
+    path: /etc/monitoring
+    state: directory
+    mode: "0755"
+
+- name: Loki config
+  ansible.builtin.template:
+    src: loki-config.yaml.j2
+    dest: /etc/monitoring/loki.yaml
+    mode: "0644"
+  notify: restart loki
+
+- name: Tempo config
+  ansible.builtin.template:
+    src: tempo-config.yaml.j2
+    dest: /etc/monitoring/tempo.yaml
+    mode: "0644"
+  notify: restart tempo
+
+- name: Systemd units
+  ansible.builtin.template:
+    src: "{{ item }}.service.j2"
+    dest: /etc/systemd/system/{{ item }}.service
+    mode: "0644"
+  loop:
+    - victoriametrics
+    - loki
+    - tempo
+  notify:
+    - reload systemd
+    - restart victoriametrics
+    - restart loki
+    - restart tempo
+
+- name: Enable + start LGTM services
+  ansible.builtin.systemd:
+    name: "{{ item }}"
+    enabled: true
+    state: started
+    daemon_reload: true
+  loop:
+    - victoriametrics
+    - loki
+    - tempo
+
+# ---- grafana --------------------------------------------------------------------
+
+- name: Install Grafana (pinned rpm)
+  ansible.builtin.dnf:
+    name: "{{ grafana_rpm_url }}"
+    state: present
+    disable_gpg_check: true
+
+- name: Provision datasources
+  ansible.builtin.template:
+    src: grafana-datasources.yaml.j2
+    dest: /etc/grafana/provisioning/datasources/lgtm.yaml
+    owner: root
+    group: grafana
+    mode: "0640"
+  notify: restart grafana
+
+- name: Provision dashboard provider
+  ansible.builtin.copy:
+    src: grafana-dashboards.yaml
+    dest: /etc/grafana/provisioning/dashboards/procal.yaml
+    owner: root
+    group: grafana
+    mode: "0640"
+  notify: restart grafana
+
+- name: Dashboards dir
+  ansible.builtin.file:
+    path: /var/lib/grafana/dashboards
+    state: directory
+    owner: grafana
+    group: grafana
+    mode: "0750"
+
+- name: Service dashboards
+  ansible.builtin.copy:
+    src: "dashboard-{{ item }}.json"
+    dest: /var/lib/grafana/dashboards/{{ item }}.json
+    owner: grafana
+    group: grafana
+    mode: "0640"
+  loop:
+    - boots
+    - maps
+    - dora
+    - runner
+
+- name: Enable + start Grafana
+  ansible.builtin.systemd:
+    name: grafana-server
+    enabled: true
+    state: started
+    daemon_reload: true
+
+- name: Seed admin credentials to Secrets Manager (once)
+  ansible.builtin.template:
+    src: seed-grafana-admin.sh.j2
+    dest: /usr/local/bin/seed-grafana-admin.sh
+    mode: "0755"
+
+- name: Run admin seed
+  ansible.builtin.command: /usr/local/bin/seed-grafana-admin.sh
+  args:
+    creates: "{{ monitoring_data_dir }}/grafana-seed.done"

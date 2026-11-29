@@ -1,0 +1,47 @@
+---
+dependency:
+  name: galaxy
+  enabled: false
+
+driver:
+  name: ec2
+
+platforms:
+  - name: python-molecule
+    # Hardened Ubuntu 22.04 arm64 base AMI (SSM /procal/g1/ami/base) — the role's real substrate; pinned inline because molecule config interpolation can't default env vars.
+    image: ami-0123456789abcdef0
+    instance_type: t4g.small
+    region: ap-southeast-3
+    vpc_subnet_id: subnet-0123456789abcdef0
+    # The AMI's existing user — a fresh cloud-init user could hit the CIS sshd AllowUsers restriction.
+    ssh_user: ubuntu
+    boot_wait_seconds: 60
+    tags:
+      Name: molecule-python-test
+      ManagedBy: molecule
+      Purpose: python-role-ci
+
+provisioner:
+  name: ansible
+  env:
+    ANSIBLE_ROLES_PATH: "${MOLECULE_PROJECT_DIRECTORY}/.."
+  playbooks:
+    converge: converge.yml
+    verify: verify.yml
+
+verifier:
+  name: ansible
+  # Idempotence enforced (explicit sequence below): a single apt task, 0-changed on re-converge.
+
+# explicit sequence: no cleanup.yml exists and molecule fails "missing" actions
+scenario:
+  test_sequence:
+    - dependency
+    - destroy
+    - syntax
+    - create
+    - prepare
+    - converge
+    - idempotence
+    - verify
+    - destroy

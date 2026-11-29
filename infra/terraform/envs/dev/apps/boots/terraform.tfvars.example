@@ -1,0 +1,16 @@
+# Example values only. Copy to terraform.tfvars and adjust for your environment.
+region                  = "ap-southeast-3"
+application             = "procal"
+group_name              = "g1"
+environment             = "dev"
+permission_boundary_arn = "arn:aws:iam::123456789012:policy/LearnerRoleBoundary-Ch1"
+instance_type           = "t4g.micro"
+
+asg_min_size         = 1
+asg_max_size         = 1
+asg_desired_capacity = 1
+
+domain_name = "dev.procal-g1.example.com"
+
+ami_ssm_prefix     = "/procal/g1/ami"
+email_from_address = "user@example.com"

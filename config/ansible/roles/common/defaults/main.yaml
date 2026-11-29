@@ -1,0 +1,32 @@
+---
+golden_timezone: "Asia/Jakarta"
+
+sudo_admin_group: "sudo"
+
+chrony_primary_server: "169.254.169.123"
+chrony_fallback_pools:
+  - "id.pool.ntp.org"
+
+# LGTM stack on the shared monitoring box (public DNS, private routing).
+alloy_remote_write_url: "http://monitoring.shared.procal-g1.example.com:9090/api/v1/write"
+alloy_remote_write_username: ""
+alloy_remote_write_password: ""
+alloy_scrape_interval: "30s"
+# Journald -> Loki. Only procal-* units are shipped (bounded volume/labels);
+# empty string disables log shipping entirely.
+alloy_loki_push_url: "http://monitoring.shared.procal-g1.example.com:3100/loki/api/v1/push"
+# Single-quoted on purpose: the rendered Alloy file needs a literal `\\.` —
+# Alloy strings re-parse escapes, and a lone `\.` is a config parse error that
+# crash-loops the whole agent (metrics + logs) at boot.
+alloy_journal_unit_regex: 'procal-.*\\.service'
+alloy_unix_collectors:
+  - cpu
+  - meminfo
+  - filesystem
+  - diskstats
+  - netdev
+  - loadavg
+  - vmstat
+  - stat
+
+install_ssm_agent: true

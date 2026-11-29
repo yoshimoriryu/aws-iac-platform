@@ -1,0 +1,49 @@
+# Infracost multi-project config — every terraform stack in the repo, so the
+# CI cost job (breakdown + diff) sees the whole estate, not just one dir.
+# The old single --path (terraform/envs/dev/shared) was a fossilized
+# placeholder from the Bitbucket port.
+#
+# Add a project here whenever a new stack directory lands; the diff step
+# tolerates a stack existing on only one side of the comparison.
+version: 0.1
+projects:
+  - path: terraform/envs/dev/shared
+    name: dev-shared
+  - path: terraform/envs/dev/apps/maps
+    name: dev-maps
+  - path: terraform/envs/dev/apps/dora
+    name: dev-dora
+  - path: terraform/envs/dev/apps/boots
+    name: dev-boots
+  - path: terraform/envs/stg/shared
+    name: stg-shared
+  - path: terraform/envs/stg/apps/maps
+    name: stg-maps
+  - path: terraform/envs/stg/apps/dora
+    name: stg-dora
+  - path: terraform/envs/stg/apps/boots
+    name: stg-boots
+  - path: terraform/envs/prd/shared
+    name: prd-shared
+  - path: terraform/envs/prd/apps/maps
+    name: prd-maps
+  - path: terraform/envs/prd/apps/dora
+    name: prd-dora
+  - path: terraform/envs/prd/apps/boots
+    name: prd-boots
+  - path: terraform/envs/nonprod/maps-alb
+    name: nonprod-maps-alb
+  - path: terraform/envs/nonprod/dora-alb
+    name: nonprod-dora-alb
+  - path: terraform/envs/nonprod/vpn
+    name: nonprod-vpn
+  - path: terraform/envs/shared
+    name: shared-tooling
+  - path: terraform/envs/shared-diego-signing
+    name: shared-diego-signing
+  - path: terraform/shared
+    name: group-network
+  - path: terraform/global/s3
+    name: global-s3
+  - path: bootstrap/atlantis
+    name: bootstrap-atlantis

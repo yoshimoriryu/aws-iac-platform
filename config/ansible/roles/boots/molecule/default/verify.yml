@@ -1,0 +1,47 @@
+---
+- name: Verify
+  hosts: all
+  become: true
+  tasks:
+    - name: procal service user exists
+      ansible.builtin.command: id procal
+      changed_when: false
+
+    - name: app dir exists
+      ansible.builtin.stat:
+        path: /opt/procal-boots
+      register: appdir
+    - name: app dir is a directory
+      ansible.builtin.assert:
+        that: appdir.stat.isdir | default(false)
+
+    - name: boot script installed + executable
+      ansible.builtin.stat:
+        path: /usr/local/bin/procal-boots-boot.sh
+      register: bootsh
+    - name: boot script exists + executable
+      ansible.builtin.assert:
+        that:
+          - bootsh.stat.exists
+          - bootsh.stat.executable
+
+    - name: systemd units installed
+      ansible.builtin.stat:
+        path: "{{ item }}"
+      loop:
+        - /etc/systemd/system/procal-boots.service
+        - /etc/systemd/system/procal-boots-boot.service
+      register: units
+    - name: both units present
+      ansible.builtin.assert:
+        that: units.results | map(attribute='stat.exists') | list | min
+
+    - name: units enabled
+      ansible.builtin.command: systemctl is-enabled procal-boots.service procal-boots-boot.service
+      changed_when: false
+
+    - name: boots service NOT started (starts at first boot after config)
+      ansible.builtin.command: systemctl is-active procal-boots.service
+      register: active
+      changed_when: false
+      failed_when: active.stdout == "active"

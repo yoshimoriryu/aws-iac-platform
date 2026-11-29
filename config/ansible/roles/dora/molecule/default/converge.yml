@@ -1,0 +1,9 @@
+---
+# Mirrors ansible/playbooks/dora.yml: python runtime first, then the dora role.
+# `common` is assumed already baked into the base AMI, so it is not run here.
+- name: Converge
+  hosts: all
+  become: true
+  roles:
+    - role: python
+    - role: dora

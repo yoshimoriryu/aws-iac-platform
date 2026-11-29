@@ -1,0 +1,17 @@
+# Example values only. Copy to terraform.tfvars and adjust for your environment.
+region                  = "ap-southeast-3"
+application             = "procal"
+group_name              = "g1"
+environment             = "prd"
+permission_boundary_arn = "arn:aws:iam::123456789012:policy/LearnerRoleBoundary-Ch1"
+instance_type           = "t4g.micro"
+
+# prd runs 2 across AZs for HA (worker is stateless; multiple SQS consumers safe).
+asg_min_size         = 2
+asg_max_size         = 2
+asg_desired_capacity = 2
+
+domain_name = "procal-g1.example.com"
+
+ami_ssm_prefix     = "/procal/g1/ami"
+email_from_address = "user@example.com"

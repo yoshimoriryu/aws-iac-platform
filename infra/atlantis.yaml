@@ -1,0 +1,192 @@
+# Server forces workflow s3backend (init -backend-config=backend.hcl), so every
+# dir ships a partial backend + backend.hcl. The root terraform/shared (VPC/IGW +
+# the single NAT) is a bootstrap-tier foundation applied LOCALLY, not via Atlantis
+# (Atlantis itself depends on that NAT), so it is intentionally absent here.
+# First apply order per env: `shared` before its apps.
+version: 3
+
+# automerge OFF: apps depend on shared/nonprod remote_state, so on first bring-up
+# they can't plan until those are applied. With automerge on, Atlantis refuses to
+# save ANY plan while some fail. Merge the PR manually after all applies succeed.
+automerge: false
+
+# Serialize plan/apply: parallel runs race on the shared provider plugin-cache
+# ("text file busy" on terraform init). One at a time avoids the collision.
+parallel_plan: false
+parallel_apply: false
+
+projects:
+  # ------------- shared (group-level tooling) -------------
+  - name: shared
+    dir: terraform/envs/shared
+    terraform_version: v1.15.7
+    autoplan:
+      when_modified:
+        - "*.tf"
+        - "*.hcl"
+        - "*.tfvars"
+        - "../../modules/**/*.tf"
+
+  # ------------- shared-diego-signing (diego iOS code-signing) -------------
+  - name: shared-diego-signing
+    dir: terraform/envs/shared-diego-signing
+    terraform_version: v1.15.7
+    autoplan:
+      when_modified:
+        - "*.tf"
+        - "*.hcl"
+        - "../../modules/**/*.tf"
+
+  # ------------- nonprod (shared dev+stg ALBs + VPN) -------------
+  - name: nonprod-maps-alb
+    dir: terraform/envs/nonprod/maps-alb
+    terraform_version: v1.15.7
+    autoplan:
+      when_modified:
+        - "*.tf"
+        - "*.hcl"
+        - "*.tfvars"
+        - "../../../modules/**/*.tf"
+
+  - name: nonprod-dora-alb
+    dir: terraform/envs/nonprod/dora-alb
+    terraform_version: v1.15.7
+    autoplan:
+      when_modified:
+        - "*.tf"
+        - "*.hcl"
+        - "*.tfvars"
+        - "../../../modules/**/*.tf"
+
+  - name: nonprod-vpn
+    dir: terraform/envs/nonprod/vpn
+    terraform_version: v1.15.7
+    autoplan:
+      when_modified:
+        - "*.tf"
+        - "*.hcl"
+        - "*.tfvars"
+        - "../../../modules/**/*.tf"
+
+  # ---------------- dev ----------------
+  - name: dev-shared
+    dir: terraform/envs/dev/shared
+    terraform_version: v1.15.7
+    autoplan:
+      when_modified:
+        - "*.tf"
+        - "*.hcl"
+        - "*.tfvars"
+        - "../../../modules/**/*.tf"
+
+  - name: dev-maps
+    dir: terraform/envs/dev/apps/maps
+    terraform_version: v1.15.7
+    autoplan:
+      when_modified:
+        - "*.tf"
+        - "*.hcl"
+        - "*.tfvars"
+        - "../../../../modules/**/*.tf"
+
+  - name: dev-dora
+    dir: terraform/envs/dev/apps/dora
+    terraform_version: v1.15.7
+    autoplan:
+      when_modified:
+        - "*.tf"
+        - "*.hcl"
+        - "*.tfvars"
+        - "../../../../modules/**/*.tf"
+
+  - name: dev-boots
+    dir: terraform/envs/dev/apps/boots
+    terraform_version: v1.15.7
+    autoplan:
+      when_modified:
+        - "*.tf"
+        - "*.hcl"
+        - "*.tfvars"
+        - "../../../../modules/**/*.tf"
+
+  # ---------------- stg ----------------
+  - name: stg-shared
+    dir: terraform/envs/stg/shared
+    terraform_version: v1.15.7
+    autoplan:
+      when_modified:
+        - "*.tf"
+        - "*.hcl"
+        - "*.tfvars"
+        - "../../../modules/**/*.tf"
+
+  - name: stg-maps
+    dir: terraform/envs/stg/apps/maps
+    terraform_version: v1.15.7
+    autoplan:
+      when_modified:
+        - "*.tf"
+        - "*.hcl"
+        - "*.tfvars"
+        - "../../../../modules/**/*.tf"
+
+  - name: stg-dora
+    dir: terraform/envs/stg/apps/dora
+    terraform_version: v1.15.7
+    autoplan:
+      when_modified:
+        - "*.tf"
+        - "*.hcl"
+        - "*.tfvars"
+        - "../../../../modules/**/*.tf"
+
+  - name: stg-boots
+    dir: terraform/envs/stg/apps/boots
+    terraform_version: v1.15.7
+    autoplan:
+      when_modified:
+        - "*.tf"
+        - "*.hcl"
+        - "*.tfvars"
+        - "../../../../modules/**/*.tf"
+
+  # ---------------- prd ----------------
+  - name: prd-shared
+    dir: terraform/envs/prd/shared
+    terraform_version: v1.15.7
+    autoplan:
+      when_modified:
+        - "*.tf"
+        - "*.hcl"
+        - "*.tfvars"
+        - "../../../modules/**/*.tf"
+
+  - name: prd-maps
+    dir: terraform/envs/prd/apps/maps
+    terraform_version: v1.15.7
+    autoplan:
+      when_modified:
+        - "*.tf"
+        - "*.hcl"
+        - "*.tfvars"
+        - "../../../../modules/**/*.tf"
+
+  - name: prd-dora
+    dir: terraform/envs/prd/apps/dora
+    terraform_version: v1.15.7
+    autoplan:
+      when_modified:
+        - "*.tf"
+        - "*.hcl"
+        - "*.tfvars"
+        - "../../../../modules/**/*.tf"
+
+  - name: prd-boots
+    dir: terraform/envs/prd/apps/boots
+    terraform_version: v1.15.7
+    autoplan:
+      when_modified:
+        - "*.tf"
+        - "*.hcl"
+        - "*.tfvars"
+        - "../../../../modules/**/*.tf"

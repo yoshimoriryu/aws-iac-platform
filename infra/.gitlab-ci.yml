@@ -1,0 +1,270 @@
+# Ported from the earlier Bitbucket pipeline — terraform >= 1.11 + AWS provider ~> 6.0
+# (team modules); match the Atlantis pin.
+#
+# ------------------------------------------------------------------------------
+# CI/CD variables to create manually in GitLab (Settings → CI/CD → Variables):
+#
+#   AWS_ACCESS_KEY_ID      (masked)          AWS credentials used by terraform
+#   AWS_SECRET_ACCESS_KEY  (masked)          init/apply/destroy in the manual
+#   AWS_DEFAULT_REGION                       deploy-*/destroy-* jobs (S3 backend
+#                                            + provider). In Bitbucket these were
+#                                            workspace/repository variables.
+#   INFRACOST_API_KEY      (masked)          Required by the `infracost` job
+#                                            (infracost breakdown authenticates
+#                                            against the Infracost API).
+#   GITHUB_TOKEN           (masked, optional) Used by `tflint --init` to fetch
+#                                            plugins from GitHub without rate
+#                                            limiting. Optional but recommended.
+#
+# Notes on the port:
+#   * No BITBUCKET_* variables were referenced in the original file, so no
+#     variable renames were needed inside scripts.
+#   * Bitbucket auto-overrides docker ENTRYPOINTs; GitLab does not, so every
+#     image below gets `entrypoint: [""]` to keep the same script semantics.
+#   * Bitbucket `custom:` pipelines (destroy-*/deploy-*) become manual jobs.
+#     Trigger them from a branch pipeline or via CI/CD → Run pipeline (web),
+#     then press play on the job you want. They never run automatically.
+#   * plan & apply are managed by Atlantis (atlantis.yaml) via PR comments.
+#     This pipeline is only a quality gate + manual destroy/deploy.
+# ------------------------------------------------------------------------------
+
+stages:
+  - validate
+  - lint
+  - security
+  - cost
+  - review
+  - deploy
+  - destroy
+
+workflow:
+  rules:
+    # Merge request pipelines (Bitbucket `pull-requests: '**'`)
+    - if: '$CI_PIPELINE_SOURCE == "merge_request_event"'
+    # Pushes to main (Bitbucket `branches: main`)
+    - if: '$CI_COMMIT_BRANCH == "main"'
+    # Manually started pipelines (Bitbucket `custom:` pipelines → run via
+    # CI/CD → Run pipeline, then trigger the manual deploy/destroy jobs)
+    - if: '$CI_PIPELINE_SOURCE == "web"'
+
+default:
+  image:
+    name: hashicorp/terraform:1.15.7
+    entrypoint: [""]
+  # Pin ALL jobs (incl. the manual credential-carrying deploy-*/destroy-*) to
+  # the self-hosted runner. History: the earlier Bitbucket pipeline had no
+  # `runs-on` labels (this repo's CI ran on Atlassian's cloud, unlike the app
+  # repos), and the GitLab port faithfully preserved that — so every job
+  # silently ran on GitLab SaaS shared runners (amd64) until 2026-07-15,
+  # after self-hosted-only had become the team standard. All job images are
+  # multi-arch, so arm64 Just Works. Don't remove: an untagged job fails with
+  # "no runners available" (shared runners are disabled project-wide) instead
+  # of silently escaping to SaaS with AWS creds.
+  tags: [linux-arm64]
+
+# ---------------------------------------------------------------------------
+# Quality gates
+# ---------------------------------------------------------------------------
+
+# Runs on merge requests AND on pushes to main (Atlantis applies BEFORE merge,
+# so main only re-validates. Do NOT add a `terraform apply` here: a main-branch
+# apply bypasses Atlantis' locks and apply_requirements.)
+validate:
+  stage: validate
+  rules:
+    - if: '$CI_PIPELINE_SOURCE == "merge_request_event"'
+    - if: '$CI_COMMIT_BRANCH == "main"'
+  # Plugin cache dedupes DOWNLOADS across the 20+ inits below. It does NOT save
+  # working-dir space: terraform still copies (not symlinks) each provider into
+  # every stack's own .terraform/, so 20 stacks init'd in one loop pile up
+  # ~11GB at once and the 16GB runner root hits "no space left on device"
+  # mid-run (then GitLab cleans up, so the disk looks fine afterwards — the
+  # failure is a transient peak, not accumulated junk). Fix: rm -rf .terraform
+  # after each stack so peak disk stays at ~one stack (~600MB).
+  variables:
+    TF_PLUGIN_CACHE_DIR: $CI_PROJECT_DIR/.terraform-plugin-cache
+  script:
+    - mkdir -p "$TF_PLUGIN_CACHE_DIR"
+    - terraform fmt -check -recursive
+    - |
+      # Keep this list in sync with the stacks in the repo (and infracost.yml)
+      # — boots x3 + shared-diego-signing were missed for months because the
+      # list fossilized while the estate grew.
+      for d in \
+        terraform/envs/dev/shared terraform/envs/dev/apps/maps terraform/envs/dev/apps/dora terraform/envs/dev/apps/boots \
+        terraform/envs/stg/shared terraform/envs/stg/apps/maps terraform/envs/stg/apps/dora terraform/envs/stg/apps/boots \
+        terraform/envs/prd/shared terraform/envs/prd/apps/maps terraform/envs/prd/apps/dora terraform/envs/prd/apps/boots \
+        terraform/envs/nonprod/maps-alb terraform/envs/nonprod/dora-alb terraform/envs/nonprod/vpn \
+        terraform/envs/shared terraform/envs/shared-diego-signing terraform/shared terraform/global/s3 bootstrap/atlantis bootstrap; do
+        echo "== $d =="
+        ( cd "$d" && terraform init -backend=false && terraform validate && rm -rf .terraform )
+      done
+
+tflint:
+  stage: lint
+  image:
+    name: ghcr.io/terraform-linters/tflint:latest
+    entrypoint: [""]
+  rules:
+    - if: '$CI_PIPELINE_SOURCE == "merge_request_event"'
+  script:
+    - tflint --init
+    - tflint --recursive --minimum-failure-severity=error
+
+# Uses the .trivyignore at repo root (picked up automatically by trivy when
+# scanning from the project directory).
+security:
+  stage: security
+  image:
+    name: aquasec/trivy:latest
+    entrypoint: [""]
+  rules:
+    - if: '$CI_PIPELINE_SOURCE == "merge_request_event"'
+  script:
+    - trivy config --exit-code 1 --severity HIGH,CRITICAL .
+
+# Advisory AI review of the .tf diff (Gemini): posts findings as MR comments
+# with suggestion blocks — a human clicks Apply, Atlantis still owns plan/apply.
+# Never blocks the pipeline. Needs GEMINI_API_KEY + GITLAB_API_TOKEN (api scope).
+ai-review:
+  stage: review
+  image: alpine:3.20
+  rules:
+    - if: '$CI_PIPELINE_SOURCE == "merge_request_event"'
+      changes:
+        - "**/*.tf"
+  variables:
+    GIT_DEPTH: "0"
+  allow_failure: true
+  script:
+    - apk add --no-cache bash git curl jq
+    - bash ci/ai-review.sh
+
+# infracost/infracost images are amd64-only (no arm64 manifest — pull fails on
+# the self-hosted box), but the CLI ships linux-arm64 binaries, so install via
+# the official script instead of the image.
+#
+# Two results per run:
+#   1. breakdown — full monthly estimate of the MR branch (the original calc)
+#   2. diff      — delta vs the target branch, from a baseline breakdown of a
+#                  clean worktree of that branch (needs GIT_DEPTH 0 to have
+#                  the target branch history available)
+infracost:
+  stage: cost
+  image: alpine:3.20
+  rules:
+    - if: '$CI_PIPELINE_SOURCE == "merge_request_event"'
+  variables:
+    GIT_DEPTH: "0"
+  script:
+    - apk add --no-cache curl tar gzip git
+    - curl -fsSL https://raw.githubusercontent.com/infracost/infracost/master/scripts/install.sh | sh
+    - echo "===== 1/2 breakdown (this branch, all stacks — see infracost.yml) ====="
+    - infracost breakdown --config-file infracost.yml
+    - echo "===== 2/2 diff vs $CI_MERGE_REQUEST_TARGET_BRANCH_NAME ====="
+    - git fetch origin "$CI_MERGE_REQUEST_TARGET_BRANCH_NAME"
+    # The build dir persists between jobs on the self-hosted runner but /tmp
+    # does not — prune stale worktree registrations or add fails with
+    # "missing but already registered worktree".
+    - git worktree prune
+    - git worktree add -f /tmp/base "origin/$CI_MERGE_REQUEST_TARGET_BRANCH_NAME"
+    # Baseline uses the BASE branch's own config when it has one (steady state)
+    # so an MR adding a brand-new stack dir doesn't point the baseline at a
+    # path that doesn't exist there; first run falls back to this branch's.
+    - BASE_CFG=/tmp/base/infracost.yml; [ -f "$BASE_CFG" ] || BASE_CFG="$CI_PROJECT_DIR/infracost.yml"
+    - cd /tmp/base && infracost breakdown --config-file "$BASE_CFG" --format json --out-file /tmp/base.json && cd "$CI_PROJECT_DIR"
+    - infracost diff --config-file infracost.yml --compare-to /tmp/base.json
+
+# NOTE: no plan/apply in MR pipelines. Atlantis owns terraform plan+apply via
+# PR comments (autoplan on PR, `atlantis apply` after approval, then merge).
+
+# ---------------------------------------------------------------------------
+# Manual destroy (Bitbucket custom: destroy-*)
+# ---------------------------------------------------------------------------
+
+.manual-tf-job:
+  when: manual
+  allow_failure: true # optional manual job: does not block the pipeline
+  rules:
+    - if: '$CI_PIPELINE_SOURCE == "web"'
+      when: manual
+    - if: '$CI_COMMIT_BRANCH == "main"'
+      when: manual
+
+destroy-dev:
+  extends: .manual-tf-job
+  stage: destroy
+  script:
+    - |
+      for d in terraform/envs/dev/apps/maps terraform/envs/dev/apps/dora terraform/envs/dev/shared; do
+        echo "== destroy $d =="
+        ( cd "$d" && terraform init -backend-config=backend.hcl && terraform destroy -input=false -auto-approve )
+      done
+
+destroy-stg:
+  extends: .manual-tf-job
+  stage: destroy
+  script:
+    - |
+      for d in terraform/envs/stg/apps/maps terraform/envs/stg/apps/dora terraform/envs/stg/shared; do
+        echo "== destroy $d =="
+        ( cd "$d" && terraform init -backend-config=backend.hcl && terraform destroy -input=false -auto-approve )
+      done
+
+destroy-prd:
+  extends: .manual-tf-job
+  stage: destroy
+  script:
+    - |
+      for d in terraform/envs/prd/apps/maps terraform/envs/prd/apps/dora terraform/envs/prd/shared; do
+        echo "== destroy $d =="
+        ( cd "$d" && terraform init -backend-config=backend.hcl && terraform destroy -input=false -auto-approve )
+      done
+
+# ---------------------------------------------------------------------------
+# Manual ordered deploy (Bitbucket custom: deploy-*) — runs in dependency
+# order, bypassing Atlantis. Use for first bring-up / when order matters.
+# Prereq: terraform/shared + bootstrap already applied (local foundation).
+# Run deploy-nonprod FIRST, then deploy-<env> (each does shared -> apps,
+# because apps read shared + the ALBs).
+# ---------------------------------------------------------------------------
+
+deploy-nonprod:
+  extends: .manual-tf-job
+  stage: deploy
+  script:
+    - |
+      for d in terraform/envs/nonprod/maps-alb terraform/envs/nonprod/dora-alb terraform/envs/nonprod/vpn; do
+        echo "== apply $d =="
+        ( cd "$d" && terraform init -backend-config=backend.hcl && terraform apply -input=false -auto-approve )
+      done
+
+deploy-dev:
+  extends: .manual-tf-job
+  stage: deploy
+  script:
+    - |
+      for d in terraform/envs/dev/shared terraform/envs/dev/apps/maps terraform/envs/dev/apps/dora; do
+        echo "== apply $d =="
+        ( cd "$d" && terraform init -backend-config=backend.hcl && terraform apply -input=false -auto-approve )
+      done
+
+deploy-stg:
+  extends: .manual-tf-job
+  stage: deploy
+  script:
+    - |
+      for d in terraform/envs/stg/shared terraform/envs/stg/apps/maps terraform/envs/stg/apps/dora; do
+        echo "== apply $d =="
+        ( cd "$d" && terraform init -backend-config=backend.hcl && terraform apply -input=false -auto-approve )
+      done
+
+deploy-prd:
+  extends: .manual-tf-job
+  stage: deploy
+  script:
+    - |
+      for d in terraform/envs/prd/shared terraform/envs/prd/apps/maps terraform/envs/prd/apps/dora; do
+        echo "== apply $d =="
+        ( cd "$d" && terraform init -backend-config=backend.hcl && terraform apply -input=false -auto-approve )
+      done

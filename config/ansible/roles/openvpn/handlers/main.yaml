@@ -1,0 +1,8 @@
+---
+- name: restart openvpn
+  ansible.builtin.systemd:
+    name: openvpn-server@server
+    state: restarted
+
+- name: persist iptables
+  ansible.builtin.command: netfilter-persistent save

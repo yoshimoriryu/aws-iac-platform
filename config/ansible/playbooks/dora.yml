@@ -1,0 +1,12 @@
+---
+# Per-service golden image for dora. `common` is already baked into the base
+# AMI, so this playbook only layers the python runtime + dora role on top.
+# dora is a pure API (uvicorn binds :80 directly) — NO nginx.
+- name: Build dora golden AMI
+  hosts: all
+  become: true
+  roles:
+    - role: python
+      tags: [python]
+    - role: dora
+      tags: [dora]

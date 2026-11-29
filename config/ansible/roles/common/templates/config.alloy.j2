@@ -1,0 +1,67 @@
+// Managed by Ansible (observability role) - do not edit by hand.
+// Minimal Alloy config: host resource metrics -> Prometheus remote_write.
+
+logging {
+  level = "warn"
+}
+
+// ---- Source: embedded node_exporter for host resource metrics ----
+// Only a lean set of collectors is enabled to keep cardinality low.
+prometheus.exporter.unix "host" {
+  set_collectors = [
+{% for collector in alloy_unix_collectors %}
+    "{{ collector }}",
+{% endfor %}
+  ]
+}
+
+// ---- Collector: scrape the embedded exporter ----
+prometheus.scrape "host" {
+  targets         = prometheus.exporter.unix.host.targets
+  forward_to      = [prometheus.remote_write.default.receiver]
+  scrape_interval = "{{ alloy_scrape_interval }}"
+}
+
+// ---- Writer: push to Prometheus / Mimir ----
+prometheus.remote_write "default" {
+  endpoint {
+    url = "{{ alloy_remote_write_url }}"
+{% if alloy_remote_write_username | length > 0 %}
+    basic_auth {
+      username = "{{ alloy_remote_write_username }}"
+      password = "{{ alloy_remote_write_password }}"
+    }
+{% endif %}
+  }
+}{% if alloy_loki_push_url | length > 0 %}
+
+// ---- Logs: journald -> Loki (procal-* units only — bounded labels) ----
+loki.relabel "journal" {
+  forward_to = []
+  rule {
+    source_labels = ["__journal__systemd_unit"]
+    regex         = "{{ alloy_journal_unit_regex }}"
+    action        = "keep"
+  }
+  rule {
+    source_labels = ["__journal__systemd_unit"]
+    target_label  = "unit"
+  }
+  rule {
+    source_labels = ["__journal__hostname"]
+    target_label  = "host"
+  }
+}
+
+loki.source.journal "system" {
+  forward_to    = [loki.write.default.receiver]
+  relabel_rules = loki.relabel.journal.rules
+  max_age       = "12h"
+}
+
+loki.write "default" {
+  endpoint {
+    url = "{{ alloy_loki_push_url }}"
+  }
+}
+{% endif %}

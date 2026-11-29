@@ -1,0 +1,12 @@
+---
+- import_tasks: standards.yaml
+  tags: [standards]
+
+- import_tasks: tooling.yaml
+  tags: [tooling]
+
+- import_tasks: observability.yaml
+  tags: [observability]
+
+- import_tasks: hardening.yaml
+  tags: [hardening]

@@ -1,0 +1,21 @@
+---
+- name: Converge common role (standards + tooling + observability)
+  hosts: all
+  become: true
+  gather_facts: true
+
+  tasks:
+    - name: Standards
+      ansible.builtin.include_role:
+        name: common
+        tasks_from: standards.yaml
+
+    - name: Tooling
+      ansible.builtin.include_role:
+        name: common
+        tasks_from: tooling.yaml
+
+    - name: Observability
+      ansible.builtin.include_role:
+        name: common
+        tasks_from: observability.yaml

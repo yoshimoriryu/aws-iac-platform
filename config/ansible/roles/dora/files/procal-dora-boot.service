@@ -1,0 +1,13 @@
+[Unit]
+Description=Procal dora boot-time deploy (SSM-config: ENV from instance tag, config from SSM, artifact from S3)
+After=network-online.target
+Wants=network-online.target
+Before=procal-dora.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/local/bin/procal-dora-boot.sh
+
+[Install]
+WantedBy=multi-user.target

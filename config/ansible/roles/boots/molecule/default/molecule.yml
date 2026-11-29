@@ -1,0 +1,44 @@
+---
+dependency:
+  name: galaxy
+  enabled: false
+
+driver:
+  name: ec2
+
+platforms:
+  - name: boots-molecule
+    image: "${MOLECULE_AMI}"
+    instance_type: t4g.micro
+    region: ap-southeast-3
+    vpc_subnet_id: subnet-0123456789abcdef0
+    ssh_user: ubuntu
+    boot_wait_seconds: 60
+    tags:
+      Name: molecule-boots-test
+      ManagedBy: molecule
+      Purpose: boots-role-ci
+
+provisioner:
+  name: ansible
+  env:
+    ANSIBLE_ROLES_PATH: "${MOLECULE_PROJECT_DIRECTORY}/.."
+  playbooks:
+    converge: converge.yml
+    verify: verify.yml
+
+verifier:
+  name: ansible
+
+# explicit sequence: no cleanup.yml exists and molecule fails "missing" actions
+scenario:
+  test_sequence:
+    - dependency
+    - destroy
+    - syntax
+    - create
+    - prepare
+    - converge
+    - idempotence
+    - verify
+    - destroy

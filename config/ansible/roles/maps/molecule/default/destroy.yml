@@ -1,0 +1,39 @@
+---
+- name: Destroy
+  hosts: localhost
+  gather_facts: false
+  vars:
+    keypair_name: molecule-maps
+    security_group_name: molecule-maps
+    region: "{{ molecule_yml.platforms[0].region }}"
+  tasks:
+    - name: Load molecule_instance_config
+      ansible.builtin.set_fact:
+        instance_conf: "{{ (lookup('file', molecule_instance_config, errors='ignore') | from_yaml) | default([], true) }}"
+
+    - name: Terminate EC2 instances
+      amazon.aws.ec2_instance:
+        instance_ids: "{{ item.instance_ids }}"
+        state: absent
+        region: "{{ item.region }}"
+        wait: true
+      loop: "{{ instance_conf }}"
+      when: instance_conf | length > 0
+
+    - name: Remove security group
+      amazon.aws.ec2_security_group:
+        name: "{{ security_group_name }}"
+        state: absent
+        region: "{{ region }}"
+
+    - name: Remove keypair
+      amazon.aws.ec2_key:
+        name: "{{ keypair_name }}"
+        state: absent
+        region: "{{ region }}"
+
+    - name: Clear molecule_instance_config
+      ansible.builtin.copy:
+        content: "[]"
+        dest: "{{ molecule_instance_config }}"
+        mode: "0644"

@@ -1,0 +1,6 @@
+---
+- import_tasks: nodejs.yaml
+  tags: [nodejs]
+
+- import_tasks: app.yaml
+  tags: [app]

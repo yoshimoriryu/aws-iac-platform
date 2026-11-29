@@ -1,0 +1,39 @@
+---
+- name: Prepare
+  hosts: all
+  gather_facts: false
+  become: true
+  tasks:
+    - name: Make sure python3 is installed
+      ansible.builtin.package:
+        name: python3
+        state: present
+
+    # No IAM on the molecule box (cannot put-secret-value): pre-seed the admin-seed marker — on the data volume, so prepare format/mounts it first with the role's own guards.
+    - name: Check data device filesystem (same guard as the role)
+      ansible.builtin.command: blkid -o value -s TYPE /dev/nvme1n1
+      register: data_fs
+      changed_when: false
+      failed_when: false
+
+    - name: Format data device (first boot only, same label as the role)
+      ansible.builtin.command: mkfs.ext4 -L monitoring /dev/nvme1n1
+      when: data_fs.stdout == ""
+
+    - name: Create data mountpoint
+      ansible.builtin.file:
+        path: /var/lib/monitoring
+        state: directory
+        mode: "0755"
+
+    - name: Mount data volume
+      ansible.builtin.command: mount /dev/nvme1n1 /var/lib/monitoring
+      register: mount_out
+      changed_when: mount_out.rc == 0
+      failed_when: mount_out.rc not in [0, 32] # 32 = already mounted
+
+    - name: Pre-create the grafana-seed marker (skips the publish step)
+      ansible.builtin.file:
+        path: /var/lib/monitoring/grafana-seed.done
+        state: touch
+        mode: "0644"

@@ -1,0 +1,21 @@
+# Example values only. Copy to terraform.tfvars and adjust for your environment.
+region                  = "ap-southeast-3"
+application             = "procal"
+group_name              = "g1"
+environment             = "stg"
+permission_boundary_arn = "arn:aws:iam::123456789012:policy/LearnerRoleBoundary-Ch1"
+instance_type           = "t4g.small"
+
+# Office-hours capacity: the ASG scheduled actions (scale-up 08:00 / scale-down
+# 20:00 WIB) need max>=1 to work — max=0 made them no-ops and any apply
+# reconciled the env to zero. min stays 0 so the nightly scale-down still wins.
+asg_min_size         = 0
+asg_max_size         = 1
+asg_desired_capacity = 1
+
+domain_name    = "stg.procal-g1.example.com"
+domain_zone_id = "Z0123456789ABCDEFGHIJ"
+
+listener_rule_priority = 20
+
+enable_asg_schedule = true

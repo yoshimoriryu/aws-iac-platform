@@ -1,0 +1,29 @@
+---
+# LGTM observability stack on the procal-g1-shared-monitoring box (AL2023
+# arm64): Loki (logs) + Grafana (UI) + Tempo (traces) + VictoriaMetrics
+# (metrics, Prometheus remote_write + OTLP compatible). Native binaries — no
+# docker. All versions PINNED (never latest).
+monitoring_data_dir: /var/lib/monitoring
+# TF attaches the data EBS volume as /dev/sdf -> nvme1n1 on nitro.
+monitoring_data_device: /dev/nvme1n1
+
+victoriametrics_version: v1.106.1
+victoriametrics_url: "https://github.com/VictoriaMetrics/VictoriaMetrics/releases/download/{{ victoriametrics_version }}/victoria-metrics-linux-arm64-{{ victoriametrics_version }}.tar.gz"
+victoriametrics_port: 9090
+victoriametrics_retention: 30d
+
+loki_version: 3.3.2
+loki_url: "https://github.com/grafana/loki/releases/download/v{{ loki_version }}/loki-linux-arm64.zip"
+loki_port: 3100
+
+tempo_version: 2.7.0
+tempo_url: "https://github.com/grafana/tempo/releases/download/v{{ tempo_version }}/tempo_{{ tempo_version }}_linux_arm64.tar.gz"
+tempo_http_port: 3200
+
+grafana_version: 11.4.0
+grafana_rpm_url: "https://dl.grafana.com/oss/release/grafana-{{ grafana_version }}-1.aarch64.rpm"
+grafana_port: 3000
+
+# Admin credentials seeded to Secrets Manager (same model as sonarqube).
+grafana_secret_id: procal/g1/shared/grafana
+monitoring_region: ap-southeast-3

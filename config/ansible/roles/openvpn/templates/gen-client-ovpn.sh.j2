@@ -1,0 +1,62 @@
+#!/usr/bin/env bash
+# Managed by ansible (roles/openvpn). Renders one .ovpn per client (inline
+# certs, public IP from IMDS) and publishes them all as a single JSON secret
+# {name: ovpn}. Private keys never leave the box except into the secret.
+set -euo pipefail
+
+PKI="{{ openvpn_easyrsa_dir }}/pki"
+CLIENTS=({{ openvpn_clients | join(' ') }})
+OUTDIR="/etc/openvpn/client"
+MARKER="${OUTDIR}/.published-{{ openvpn_clients | join('-') }}.done"
+IMDS="http://169.254.169.254/latest"
+
+TOKEN="$(curl -sX PUT "${IMDS}/api/token" -H 'X-aws-ec2-metadata-token-ttl-seconds: 300')"
+PUBIP="$(curl -s -H "X-aws-ec2-metadata-token: ${TOKEN}" "${IMDS}/meta-data/public-ipv4")"
+[[ -n "$PUBIP" ]] || { echo "no public IP from IMDS" >&2; exit 1; }
+
+mkdir -p "$OUTDIR"
+for CLIENT in "${CLIENTS[@]}"; do
+  OUT="${OUTDIR}/${CLIENT}.ovpn"
+  cat > "$OUT" <<EOF
+client
+dev tun
+proto {{ openvpn_proto }}
+remote ${PUBIP} {{ openvpn_port }}
+resolv-retry infinite
+nobind
+persist-key
+persist-tun
+remote-cert-tls server
+data-ciphers AES-256-GCM:CHACHA20-POLY1305
+auth SHA256
+verb 3
+<ca>
+$(cat "${PKI}/ca.crt")
+</ca>
+<cert>
+$(openssl x509 -in "${PKI}/issued/${CLIENT}.crt")
+</cert>
+<key>
+$(cat "${PKI}/private/${CLIENT}.key")
+</key>
+<tls-crypt>
+$(cat /etc/openvpn/server/tc.key)
+</tls-crypt>
+EOF
+  chmod 600 "$OUT"
+done
+
+python3 - "$OUTDIR" "${CLIENTS[@]}" <<'PY' > /tmp/vpn-secret.json
+import json, sys
+outdir, names = sys.argv[1], sys.argv[2:]
+print(json.dumps({n: open(f"{outdir}/{n}.ovpn").read() for n in names}))
+PY
+chmod 600 /tmp/vpn-secret.json
+
+aws secretsmanager put-secret-value \
+  --region "{{ openvpn_region }}" \
+  --secret-id "{{ openvpn_secret_id }}" \
+  --secret-string file:///tmp/vpn-secret.json >/dev/null
+rm -f /tmp/vpn-secret.json
+touch "$MARKER"
+echo "client profiles published to {{ openvpn_secret_id }}: ${CLIENTS[*]}"

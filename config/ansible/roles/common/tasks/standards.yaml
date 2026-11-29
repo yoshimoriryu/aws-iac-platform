@@ -1,0 +1,20 @@
+---
+# ---------- Timezone ----------
+- name: Set system timezone
+  community.general.timezone:
+    name: "{{ golden_timezone }}"
+
+# ---------- Sudo ----------
+- name: Ensure admin sudo group exists
+  ansible.builtin.group:
+    name: "{{ sudo_admin_group }}"
+    state: present
+
+- name: Deploy baseline sudoers drop-in
+  ansible.builtin.copy:
+    src: 10-baseline.sudoers
+    dest: /etc/sudoers.d/10-baseline
+    owner: root
+    group: root
+    mode: "0440"
+    validate: "visudo -cf %s"

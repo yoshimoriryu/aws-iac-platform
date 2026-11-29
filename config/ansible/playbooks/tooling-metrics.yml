@@ -1,0 +1,10 @@
+---
+# Host metrics (Alloy -> VictoriaMetrics) for the plain-AL2023 tooling boxes
+# (runner, monitoring). Same run model as monitoring.yml: bundle to S3, each
+# box applies it to itself over SSM (pipeline `provision-tooling-metrics`).
+# Golden-AMI boxes (sonarqube, app ASGs) already ship metrics via roles/common.
+- name: Ship host metrics from tooling boxes
+  hosts: all
+  become: true
+  roles:
+    - alloy_tooling

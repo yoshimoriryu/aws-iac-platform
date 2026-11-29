@@ -1,0 +1,17 @@
+---
+# python role tasks — provide the Python runtime for the dora venv.
+# The version MUST match the base AMI (Ubuntu 22.04 jammy ships Python 3.10)
+# and the venv shipped inside the dora artifact (also 3.10). We install jammy's
+# native python3 (3.10) — NO deadsnakes PPA.
+#
+# The venv is PREBUILT and baked in by the dora role, so we do NOT install
+# build toolchains (build-essential/libpq-dev): the asyncpg wheel is
+# self-contained. Keep this role minimal.
+- name: Install Python 3.10 runtime (jammy native) + venv + pip
+  ansible.builtin.apt:
+    name:
+      - python3
+      - python3-venv
+      - python3-pip
+    state: present
+    update_cache: true

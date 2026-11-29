@@ -1,0 +1,28 @@
+---
+# sonarqube role defaults
+# Version is PINNED (never "latest") — bump it here and rebake to upgrade.
+# The download URL is derived from the version so they can never drift apart.
+sonarqube_version: "26.5.0.122743"
+sonarqube_zip_url: "https://binaries.sonarsource.com/Distribution/sonarqube/sonarqube-{{ sonarqube_version }}.zip"
+
+sonarqube_user: sonarqube
+sonarqube_group: sonarqube
+sonarqube_home: /opt/sonarqube
+sonarqube_port: 9000
+
+# On-box PostgreSQL (factory-reset-on-box-replacement is ACCEPTED design).
+sonarqube_db_name: sonarqube
+sonarqube_db_user: sonarqube
+
+# Secrets Manager slot the seed oneshot writes {admin_password, ci_token} into.
+sonarqube_secret_id: procal/g1/shared/sonarqube
+# Fallback region when IMDS placement is unreadable (mirrors dora boot script).
+sonarqube_region_default: ap-southeast-3
+
+# Heap caps sized for a 4GB t4g.medium box (web + ce + embedded ES + postgres).
+sonarqube_web_javaopts: "-Xmx512m -Xms128m"
+sonarqube_ce_javaopts: "-Xmx512m -Xms128m"
+sonarqube_search_javaopts: "-Xmx1g -Xms1g"
+
+# State dir for the boot oneshots' idempotency markers (init.done / seed.done).
+sonarqube_state_dir: /var/lib/procal-sonarqube

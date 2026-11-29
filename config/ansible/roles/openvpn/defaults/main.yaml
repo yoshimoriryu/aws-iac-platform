@@ -1,0 +1,32 @@
+---
+# OpenVPN server on the procal-g1-vpn box (nonprod-vpn TF project).
+# Split-tunnel: clients only route the VPC CIDR through the tunnel, so a
+# connected laptop keeps its normal internet while reaching internal services
+# (sonarqube, internal ALBs, RDS).
+openvpn_port: 1194
+openvpn_proto: udp
+
+# Client tunnel subnet — must NOT overlap the VPC (10.1.0.0/20) or common
+# home-router ranges (192.168.x).
+openvpn_client_subnet: 10.99.0.0
+openvpn_client_netmask: 255.255.255.0
+openvpn_client_cidr: 10.99.0.0/24
+
+# What clients get routed through the tunnel (the whole procal-g1 VPC).
+openvpn_vpc_route_net: 10.1.0.0
+openvpn_vpc_route_netmask: 255.255.240.0
+openvpn_vpc_cidr: 10.1.0.0/20
+
+# PKI: modern EC keys — no DH file needed (dh none).
+openvpn_easyrsa_dir: /etc/openvpn/easy-rsa
+# One cert per person — revocable individually. Adding a name and re-running
+# provision-vpn issues the cert and republishes the secret.
+openvpn_clients:
+  - user1
+  - user2
+  - hamzah
+
+# Where the generated client profile is published (container created by the
+# nonprod-vpn TF project; box role has PutSecretValue on it).
+openvpn_secret_id: procal/g1/shared/vpn-client-ovpn
+openvpn_region: ap-southeast-3

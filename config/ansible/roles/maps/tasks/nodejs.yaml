@@ -1,0 +1,17 @@
+---
+- name: Download NodeSource setup script
+  ansible.builtin.get_url:
+    url: "{{ nodesource_url }}"
+    dest: /tmp/nodesource_setup.sh
+    mode: "0755"
+
+- name: Add NodeSource apt repo
+  ansible.builtin.command: bash /tmp/nodesource_setup.sh
+  args:
+    creates: /etc/apt/sources.list.d/nodesource.list
+
+- name: Install Node.js
+  ansible.builtin.apt:
+    name: nodejs
+    state: present
+    update_cache: true

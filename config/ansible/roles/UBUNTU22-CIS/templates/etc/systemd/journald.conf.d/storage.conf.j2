@@ -1,0 +1,12 @@
+{{ file_managed_by_ansible }}
+
+[Journal]
+{% if ubtu22cis_rule_6_1_1_1_5 %}
+# Set persistent storage CIS rule 6_1_1_1_5
+Storage=persistent
+{% endif %}
+
+{% if ubtu22cis_rule_6_1_1_1_6 %}
+# Set compress CIS rule 6_1_1_1_6
+Compress=yes
+{% endif %}

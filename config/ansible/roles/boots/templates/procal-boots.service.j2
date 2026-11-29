@@ -1,0 +1,25 @@
+[Unit]
+Description=Procal boots (email worker)
+After=network-online.target
+Wants=network-online.target
+# Only start after the boot oneshot has pulled the binary + rendered the env file.
+Requires=procal-boots-boot.service
+After=procal-boots-boot.service
+
+[Service]
+Type=simple
+User={{ boots_user }}
+Group={{ boots_group }}
+EnvironmentFile={{ boots_env_file }}
+ExecStart={{ boots_bin }}
+Restart=always
+RestartSec=5
+# hardening
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+ReadWritePaths={{ boots_home }}
+
+[Install]
+WantedBy=multi-user.target

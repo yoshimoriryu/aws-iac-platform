@@ -1,0 +1,23 @@
+[Unit]
+Description=Procal maps frontend
+After=network-online.target procal-maps-boot.service
+Wants=network-online.target
+Requires=procal-maps-boot.service
+
+[Service]
+Type=simple
+User={{ maps_user }}
+Group={{ maps_group }}
+WorkingDirectory={{ maps_home }}
+EnvironmentFile={{ maps_env_file }}
+ExecStart=/usr/bin/npm start
+Restart=always
+RestartSec=5
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+ReadWritePaths={{ maps_home }}
+
+[Install]
+WantedBy=multi-user.target

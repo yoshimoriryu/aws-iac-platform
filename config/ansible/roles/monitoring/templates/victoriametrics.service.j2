@@ -1,0 +1,18 @@
+# Managed by ansible (roles/monitoring).
+[Unit]
+Description=VictoriaMetrics (metrics store — Prometheus remote_write + OTLP)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+User=monitoring
+Group=monitoring
+ExecStart=/usr/local/bin/victoria-metrics-prod \
+  -httpListenAddr=:{{ victoriametrics_port }} \
+  -storageDataPath={{ monitoring_data_dir }}/victoriametrics \
+  -retentionPeriod={{ victoriametrics_retention }}
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target

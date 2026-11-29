@@ -1,0 +1,8 @@
+# Example values only. Copy to terraform.tfvars and adjust for your environment.
+region = "ap-southeast-3"
+
+state_bucket_names = [
+  "g1-dev-terraform-state",
+  "g1-stg-terraform-state",
+  "g1-prd-terraform-state",
+]

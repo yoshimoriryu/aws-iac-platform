@@ -1,0 +1,78 @@
+#!/usr/bin/env bash
+#
+# procal-sonarqube-init.sh — BOOT-TIME init for sonarqube (rendered by ansible).
+#
+# Runs as the `procal-sonarqube-init.service` oneshot BEFORE sonarqube.service.
+# This LOGIC is BAKED into the AMI — there is NO Terraform user-data. The AMI
+# carries NO secrets: this script makes each box's DB password unique at first
+# boot:
+#   1. generate a random DB password (never leaves the box)
+#   2. ALTER the postgres role with it
+#   3. render the FULL /opt/sonarqube/conf/sonar.properties (the baked copy has
+#      no password line — keep the two renderings in sync)
+#
+# IDEMPOTENT per box via a marker file: reboots skip everything. A box
+# replacement gets a fresh password + fresh DB — factory-reset-on-replacement
+# is the ACCEPTED design (data on root volume, no EBS/backup).
+
+set -euo pipefail
+
+MARKER="{{ sonarqube_state_dir }}/init.done"
+PROPERTIES="{{ sonarqube_home }}/conf/sonar.properties"
+
+log() { echo "[procal-sonarqube-init] $*"; }
+die() { echo "[procal-sonarqube-init] FATAL: $*" >&2; exit 1; }
+
+if [[ -f "$MARKER" ]]; then
+  log "already initialised ($MARKER exists) — nothing to do"
+  exit 0
+fi
+
+# ---------------------------------------------------------------------------
+# 1. Random DB password — local-only secret, never stored anywhere else:
+#    postgres holds the hash, sonar.properties (0640 root:sonarqube) the value.
+# ---------------------------------------------------------------------------
+DB_PASSWORD="$(openssl rand -hex 24)" || die "openssl rand failed"
+[[ -n "$DB_PASSWORD" ]] || die "generated empty DB password"
+
+# ---------------------------------------------------------------------------
+# 2. Set it on the role created at bake time (bake creates the role with no
+#    password). ALTER is idempotent by nature — safe on a re-run before marker.
+# ---------------------------------------------------------------------------
+log "setting DB password for role {{ sonarqube_db_user }}"
+sudo -u postgres psql -qc \
+  "ALTER USER {{ sonarqube_db_user }} WITH PASSWORD '${DB_PASSWORD}'" \
+  || die "failed to ALTER USER {{ sonarqube_db_user }}"
+
+# ---------------------------------------------------------------------------
+# 3. Render the FULL sonar.properties (root:sonarqube 0640 — group must match
+#    the service's Group= so the JVM can read it, but the sonarqube user must
+#    not be able to edit its own config).
+# ---------------------------------------------------------------------------
+log "rendering ${PROPERTIES}"
+umask 027
+cat > "$PROPERTIES" <<EOF
+# sonar.properties — rendered at boot by procal-sonarqube-init.sh (marker-gated).
+# Mirrors the baked template (sonarqube role) + the per-box jdbc password.
+
+# --- JDBC (on-box PostgreSQL) ---
+sonar.jdbc.url=jdbc:postgresql://127.0.0.1:5432/{{ sonarqube_db_name }}
+sonar.jdbc.username={{ sonarqube_db_user }}
+sonar.jdbc.password=${DB_PASSWORD}
+
+# --- Web ---
+sonar.web.host=0.0.0.0
+sonar.web.port={{ sonarqube_port }}
+sonar.web.javaOpts={{ sonarqube_web_javaopts }}
+
+# --- Compute Engine ---
+sonar.ce.javaOpts={{ sonarqube_ce_javaopts }}
+
+# --- Embedded Elasticsearch ---
+sonar.search.javaOpts={{ sonarqube_search_javaopts }}
+EOF
+chown root:{{ sonarqube_group }} "$PROPERTIES"
+chmod 0640 "$PROPERTIES"
+
+touch "$MARKER"
+log "init complete — sonarqube.service will now start"

@@ -1,0 +1,6 @@
+---
+maps_user: procal-maps
+maps_group: procal-maps
+maps_home: /opt/procal-maps
+maps_env_file: /etc/procal-maps.env
+nodesource_url: https://deb.nodesource.com/setup_22.x

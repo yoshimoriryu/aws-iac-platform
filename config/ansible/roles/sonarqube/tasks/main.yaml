@@ -1,0 +1,229 @@
+---
+# sonarqube role tasks (golden-image model: FULL app baked, secrets set at boot).
+# The hardened base AMI already provides OS hardening, SSM agent, awscli, jq,
+# unzip and Alloy, so this role bakes only what sonarqube itself needs: JDK 21,
+# on-box PostgreSQL 14, the pinned SonarQube Community Build zip, kernel prereqs
+# and the systemd units. Unlike dora/boots there is NO pull-at-boot artifact —
+# SonarQube is third-party software pinned by version, so a version bump IS a
+# rebake (same reason the base AMI pins awscli).
+#
+# NO secrets are baked. Two BAKED boot oneshots (no Terraform user-data) finish
+# the setup per box, each guarded by a marker under /var/lib/procal-sonarqube:
+#   1. procal-sonarqube-init.service  — first boot, Before= sonarqube.service:
+#      generates a random DB password, ALTERs the postgres user, renders the
+#      full /opt/sonarqube/conf/sonar.properties (the baked copy has no password).
+#   2. procal-sonarqube-seed.service  — After= sonarqube.service: waits for the
+#      API to report UP, rotates the default admin password, mints a global
+#      analysis token, and writes both to Secrets Manager (instance role must
+#      allow PutSecretValue on the secret — infra side).
+#
+# DB data lives on the ROOT volume: factory-reset-on-box-replacement is the
+# ACCEPTED design for this shared tool — do NOT add EBS/backup logic here.
+#
+# All units are ENABLED (not started) so they come up on the next boot; nothing
+# runs at bake time (a 2GB build box cannot run SonarQube anyway).
+
+- name: Install JDK 21 + PostgreSQL 14 (jammy native)
+  # Community Build requires JDK 21 or 25 and does not bundle one; headless is
+  # enough (no GUI). PostgreSQL 14 is jammy's native postgres — NO PGDG repo.
+  ansible.builtin.apt:
+    name:
+      - openjdk-21-jdk-headless
+      - postgresql
+      - postgresql-contrib
+    state: present
+    update_cache: true
+
+# ---------- Kernel prereqs (embedded Elasticsearch) ----------
+- name: Install sysctl prereqs for embedded Elasticsearch (persistent)
+  ansible.builtin.copy:
+    dest: /etc/sysctl.d/99-sonarqube.conf
+    content: |
+      # SonarQube embedded Elasticsearch requirements (managed by ansible).
+      vm.max_map_count=524288
+      fs.file-max=131072
+    owner: root
+    group: root
+    mode: "0644"
+  register: sonarqube_sysctl
+
+- name: Apply sysctl settings now (also applied on every boot via sysctl.d)
+  ansible.builtin.command: sysctl --system
+  when: sonarqube_sysctl.changed
+
+# ---------- Service user ----------
+- name: Create sonarqube group
+  ansible.builtin.group:
+    name: "{{ sonarqube_group }}"
+    system: true
+
+- name: Create sonarqube service user (no login shell)
+  ansible.builtin.user:
+    name: "{{ sonarqube_user }}"
+    group: "{{ sonarqube_group }}"
+    system: true
+    shell: /usr/sbin/nologin
+    home: "{{ sonarqube_home }}"
+    create_home: false
+
+# ---------- SonarQube distribution (pinned zip -> /opt/sonarqube) ----------
+- name: Download and unpack pinned SonarQube zip
+  # The zip extracts to /opt/sonarqube-<version>; the mv below normalises it to
+  # /opt/sonarqube. creates= on BOTH tasks keeps the pair idempotent.
+  ansible.builtin.unarchive:
+    src: "{{ sonarqube_zip_url }}"
+    dest: /opt
+    remote_src: true
+    creates: "{{ sonarqube_home }}"
+
+- name: Move versioned dir to {{ sonarqube_home }}
+  ansible.builtin.command: mv /opt/sonarqube-{{ sonarqube_version }} {{ sonarqube_home }}
+  args:
+    creates: "{{ sonarqube_home }}"
+  register: sonarqube_dist_move
+
+- name: Own the sonarqube tree by the service user (first unpack only)
+  # Only when the zip just landed — an unconditional recursive chown would
+  # fight the root-owned sonar.properties below on every re-run (idempotence).
+  ansible.builtin.file:
+    path: "{{ sonarqube_home }}"
+    state: directory
+    owner: "{{ sonarqube_user }}"
+    group: "{{ sonarqube_group }}"
+    recurse: true
+  when: sonarqube_dist_move is changed
+
+# The launcher jar (lib/sonar-application-<version>.jar) is the arch-independent
+# entrypoint — the bin/linux-x86-64 sonar.sh wrapper is x86-only and useless on
+# arm64. Verify the jar actually exists (fail the BAKE, not the boot) and pin a
+# version-agnostic symlink so the systemd unit never embeds the version.
+- name: Locate the sonar-application launcher jar
+  ansible.builtin.find:
+    paths: "{{ sonarqube_home }}/lib"
+    patterns: "sonar-application-*.jar"
+  register: sonarqube_app_jar
+
+- name: Fail the bake if the launcher jar is missing
+  ansible.builtin.fail:
+    msg: "no sonar-application-*.jar under {{ sonarqube_home }}/lib — zip layout changed?"
+  when: sonarqube_app_jar.matched == 0
+
+- name: Symlink version-agnostic launcher jar
+  ansible.builtin.file:
+    src: "{{ (sonarqube_app_jar.files | first).path }}"
+    dest: "{{ sonarqube_home }}/lib/sonar-application.jar"
+    state: link
+    owner: "{{ sonarqube_user }}"
+    group: "{{ sonarqube_group }}"
+
+- name: Install baked sonar.properties (NO password — init oneshot rewrites it)
+  ansible.builtin.template:
+    src: sonar.properties.j2
+    dest: "{{ sonarqube_home }}/conf/sonar.properties"
+    owner: root
+    group: "{{ sonarqube_group }}"
+    mode: "0640"
+
+# ---------- On-box PostgreSQL: DB + role (password set at BOOT, not bake) ----------
+- name: Ensure postgresql is running and enabled (needed now to create the DB)
+  ansible.builtin.service:
+    name: postgresql
+    state: started
+    enabled: true
+
+- name: Create sonarqube DB role (no password yet — init oneshot sets it at boot)
+  # Plain shell+psql with an existence guard keeps deps minimal (no
+  # community.postgresql collection / python3-psycopg2 needed).
+  ansible.builtin.shell: >
+    sudo -u postgres psql -tAc
+    "SELECT 1 FROM pg_roles WHERE rolname='{{ sonarqube_db_user }}'"
+    | grep -q 1
+    || sudo -u postgres psql -c
+    "CREATE ROLE {{ sonarqube_db_user }} WITH LOGIN"
+  register: sonarqube_db_role
+  changed_when: "'CREATE ROLE' in sonarqube_db_role.stdout"
+
+- name: Create sonarqube database owned by the sonarqube role
+  # createdb prints nothing on success, so echo a marker on the exists path —
+  # a bare stdout=="" check reports changed on every run (idempotence).
+  ansible.builtin.shell: >
+    sudo -u postgres psql -tAc
+    "SELECT 1 FROM pg_database WHERE datname='{{ sonarqube_db_name }}'"
+    | grep -q 1
+    && echo EXISTS
+    || sudo -u postgres createdb -O {{ sonarqube_db_user }} {{ sonarqube_db_name }}
+  register: sonarqube_db_create
+  changed_when: "'EXISTS' not in sonarqube_db_create.stdout"
+
+# ---------- Boot oneshots (baked boot logic — no user-data) ----------
+- name: Ensure state dir for boot-oneshot markers exists
+  ansible.builtin.file:
+    path: "{{ sonarqube_state_dir }}"
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
+
+- name: Install init oneshot script (DB password + sonar.properties at boot)
+  ansible.builtin.template:
+    src: procal-sonarqube-init.sh.j2
+    dest: /usr/local/bin/procal-sonarqube-init.sh
+    owner: root
+    group: root
+    mode: "0755"
+
+- name: Install init oneshot systemd unit
+  ansible.builtin.copy:
+    src: procal-sonarqube-init.service
+    dest: /etc/systemd/system/procal-sonarqube-init.service
+    owner: root
+    group: root
+    mode: "0644"
+  notify: reload systemd
+
+- name: Install seed oneshot script (admin password + CI token -> Secrets Manager)
+  ansible.builtin.template:
+    src: procal-sonarqube-seed.sh.j2
+    dest: /usr/local/bin/procal-sonarqube-seed.sh
+    owner: root
+    group: root
+    mode: "0755"
+
+- name: Install seed oneshot systemd unit
+  ansible.builtin.copy:
+    src: procal-sonarqube-seed.service
+    dest: /etc/systemd/system/procal-sonarqube-seed.service
+    owner: root
+    group: root
+    mode: "0644"
+  notify: reload systemd
+
+- name: Install sonarqube service unit (rendered from Jinja)
+  ansible.builtin.template:
+    src: sonarqube.service.j2
+    dest: /etc/systemd/system/sonarqube.service
+    owner: root
+    group: root
+    mode: "0644"
+  notify: reload systemd
+
+# Reload systemd BEFORE enabling, but only if a unit file actually changed —
+# flushing here guarantees the units are loaded before `enable` and keeps the
+# enables idempotent (enabled: true is a no-op once already enabled).
+- name: Reload systemd now if unit files changed
+  ansible.builtin.meta: flush_handlers
+
+- name: Enable init oneshot (do NOT start — runs at first boot, not at bake)
+  ansible.builtin.systemd:
+    name: procal-sonarqube-init.service
+    enabled: true
+
+- name: Enable sonarqube service (do NOT start — 2GB build box cannot run it)
+  ansible.builtin.systemd:
+    name: sonarqube.service
+    enabled: true
+
+- name: Enable seed oneshot (do NOT start — runs after sonarqube is UP at boot)
+  ansible.builtin.systemd:
+    name: procal-sonarqube-seed.service
+    enabled: true

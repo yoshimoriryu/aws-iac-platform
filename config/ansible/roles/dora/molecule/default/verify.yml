@@ -1,0 +1,192 @@
+---
+# Asserts the dora role's contracts after converge. Grouped by what they prove.
+- name: Verify
+  hosts: all
+  become: true
+  vars:
+    dora_user: procal
+    dora_group: procal
+    dora_home: /opt/procal-dora
+    dora_env_file: /etc/procal-dora.env
+    dora_port: 80
+  tasks:
+    # --- service identity -------------------------------------------------
+    - name: Look up the procal service user
+      ansible.builtin.getent:
+        database: passwd
+        key: "{{ dora_user }}"
+
+    - name: procal user is a no-login system account
+      vars:
+        pw: "{{ getent_passwd[dora_user] }}"
+      ansible.builtin.assert:
+        that:
+          - pw is defined
+          - pw[5] in ['/usr/sbin/nologin', '/sbin/nologin']
+        fail_msg: "procal user missing or has a login shell ({{ pw | default('absent') }})"
+        success_msg: "procal user exists with nologin shell"
+
+    - name: Look up the procal group
+      ansible.builtin.getent:
+        database: group
+        key: "{{ dora_group }}"
+
+    - name: procal group exists
+      ansible.builtin.assert:
+        that:
+          - getent_group[dora_group] is defined
+        fail_msg: "procal group missing"
+
+    # --- app dir: created but EMPTY (artifact pulled at boot, not baked) ---
+    - name: Stat the app dir
+      ansible.builtin.stat:
+        path: "{{ dora_home }}"
+      register: appdir
+
+    - name: App dir is a 0755 dir owned by procal
+      ansible.builtin.assert:
+        that:
+          - appdir.stat.exists
+          - appdir.stat.isdir
+          - appdir.stat.pw_name == dora_user
+          - appdir.stat.gr_name == dora_group
+          - appdir.stat.mode == '0755'
+        fail_msg: "app dir wrong: {{ appdir.stat }}"
+
+    # NOTE: the dir is NOT literally empty — `create_home: true` on the procal
+    # user seeds /etc/skel dotfiles (.bashrc/.profile/.bash_logout). Those are
+    # harmless (the boot oneshot wipes ${APP_ROOT}/* + .[!.]* before extract).
+    # The contract that actually matters is: NO app PAYLOAD is baked — the venv,
+    # app package, and seed.py are all pulled from S3 at boot, not in the AMI.
+    - name: Stat the app payload that must NOT be baked
+      ansible.builtin.stat:
+        path: "{{ dora_home }}/{{ item }}"
+      loop:
+        - .venv
+        - app
+        - seed.py
+      register: payload
+
+    - name: No app payload is baked into the AMI (pulled at boot)
+      ansible.builtin.assert:
+        that:
+          - not item.stat.exists
+        fail_msg: "{{ item.item }} should NOT be baked — it is pulled from S3 at boot"
+      loop: "{{ payload.results }}"
+      loop_control:
+        label: "{{ item.item }}"
+
+    # --- baked boot logic (no Terraform user-data) ------------------------
+    - name: Stat the baked boot script
+      ansible.builtin.stat:
+        path: /usr/local/bin/procal-dora-boot.sh
+      register: bootsh
+
+    - name: Boot script is present and executable
+      ansible.builtin.assert:
+        that:
+          - bootsh.stat.exists
+          - bootsh.stat.mode == '0755'
+        fail_msg: "procal-dora-boot.sh missing or not 0755"
+
+    - name: Stat both systemd units
+      ansible.builtin.stat:
+        path: "{{ item }}"
+      loop:
+        - /etc/systemd/system/procal-dora-boot.service
+        - /etc/systemd/system/procal-dora.service
+      register: units
+
+    - name: Both unit files exist at 0644
+      ansible.builtin.assert:
+        that:
+          - item.stat.exists
+          - item.stat.mode == '0644'
+        fail_msg: "unit {{ item.item }} missing or not 0644"
+      loop: "{{ units.results }}"
+      loop_control:
+        label: "{{ item.item }}"
+
+    # --- rendered dora.service template correctness -----------------------
+    - name: Read the rendered dora.service
+      ansible.builtin.slurp:
+        path: /etc/systemd/system/procal-dora.service
+      register: svc_raw
+
+    - name: dora.service renders the expected values
+      vars:
+        svc: "{{ svc_raw.content | b64decode }}"
+      ansible.builtin.assert:
+        that:
+          - "'User=' ~ dora_user in svc"
+          - "'Group=' ~ dora_group in svc"
+          - "'--port ' ~ dora_port in svc"
+          - "dora_home ~ '/.venv/bin/python -m uvicorn app.main:app' in svc"
+          - "'Requires=procal-dora-boot.service' in svc"
+          - "'EnvironmentFile=' ~ dora_env_file in svc"
+        fail_msg: "dora.service missing an expected rendered value"
+
+    # --- rendered migrate helper ------------------------------------------
+    - name: Stat the migrate helper
+      ansible.builtin.stat:
+        path: /usr/local/bin/procal-dora-migrate
+      register: migrate
+
+    - name: Migrate helper is present and executable
+      ansible.builtin.assert:
+        that:
+          - migrate.stat.exists
+          - migrate.stat.mode == '0755'
+        fail_msg: "procal-dora-migrate missing or not 0755"
+
+    - name: Read the rendered migrate helper
+      ansible.builtin.slurp:
+        path: /usr/local/bin/procal-dora-migrate
+      register: migrate_raw
+
+    - name: Migrate helper runs alembic + seed against the app dir
+      vars:
+        mig: "{{ migrate_raw.content | b64decode }}"
+      ansible.builtin.assert:
+        that:
+          - "'alembic upgrade head' in mig"
+          - "'seed.py' in mig"
+          - "'cd ' ~ dora_home in mig"
+        fail_msg: "migrate helper missing alembic/seed/cd step"
+
+    # --- the enable-not-start contract ------------------------------------
+    - name: Query is-enabled for both units
+      ansible.builtin.command: "systemctl is-enabled {{ item }}"
+      loop:
+        - procal-dora-boot.service
+        - procal-dora.service
+      register: is_enabled
+      changed_when: false
+      failed_when: false
+
+    - name: Both units are ENABLED (come up on next boot)
+      ansible.builtin.assert:
+        that:
+          - item.stdout == 'enabled'
+        fail_msg: "{{ item.item }} not enabled (got '{{ item.stdout }}')"
+      loop: "{{ is_enabled.results }}"
+      loop_control:
+        label: "{{ item.item }}"
+
+    - name: Query is-active for both units
+      ansible.builtin.command: "systemctl is-active {{ item }}"
+      loop:
+        - procal-dora-boot.service
+        - procal-dora.service
+      register: is_active
+      changed_when: false
+      failed_when: false
+
+    - name: Neither unit is STARTED at bake time (no artifact yet)
+      ansible.builtin.assert:
+        that:
+          - item.stdout != 'active'
+        fail_msg: "{{ item.item }} should not be active at bake time (got '{{ item.stdout }}')"
+      loop: "{{ is_active.results }}"
+      loop_control:
+        label: "{{ item.item }}"

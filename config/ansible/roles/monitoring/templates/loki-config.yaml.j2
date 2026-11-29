@@ -1,0 +1,31 @@
+# Managed by ansible (roles/monitoring). Single-binary Loki, local filesystem
+# storage on the data EBS volume.
+auth_enabled: false
+
+server:
+  http_listen_port: {{ loki_port }}
+
+common:
+  instance_addr: 127.0.0.1
+  path_prefix: {{ monitoring_data_dir }}/loki
+  storage:
+    filesystem:
+      chunks_directory: {{ monitoring_data_dir }}/loki/chunks
+      rules_directory: {{ monitoring_data_dir }}/loki/rules
+  replication_factor: 1
+  ring:
+    kvstore:
+      store: inmemory
+
+schema_config:
+  configs:
+    - from: 2024-01-01
+      store: tsdb
+      object_store: filesystem
+      schema: v13
+      index:
+        prefix: index_
+        period: 24h
+
+compactor:
+  working_directory: {{ monitoring_data_dir }}/loki/compactor

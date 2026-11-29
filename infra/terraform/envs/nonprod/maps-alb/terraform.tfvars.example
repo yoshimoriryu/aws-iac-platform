@@ -1,0 +1,8 @@
+# Example values only. Copy to terraform.tfvars and adjust for your environment.
+region         = "ap-southeast-3"
+application    = "procal"
+group_name     = "g1"
+environment    = "nonprod"
+vpc_cidr       = "10.1.0.0/20"
+domain_name    = "procal-g1.example.com"
+domain_zone_id = "Z0123456789ABCDEFGHIJ"

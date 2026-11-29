@@ -1,0 +1,116 @@
+---
+# OpenVPN server for the procal-g1-vpn box. Runs ON the box itself
+# (connection: local via SSM — see docs in the playbook). Idempotent: PKI and
+# key material are generated once (creates= guards); config changes notify a
+# service restart.
+
+- name: Install packages
+  ansible.builtin.apt:
+    name:
+      - openvpn
+      - easy-rsa
+      - iptables-persistent
+      - awscli
+      - curl
+    state: present
+    update_cache: true
+  environment:
+    DEBIAN_FRONTEND: noninteractive
+
+- name: Enable IPv4 forwarding (VPN clients route through this box)
+  ansible.posix.sysctl:
+    name: net.ipv4.ip_forward
+    value: "1"
+    sysctl_file: /etc/sysctl.d/99-openvpn-forward.conf
+    reload: true
+
+- name: Create easy-rsa working dir
+  ansible.builtin.command: make-cadir {{ openvpn_easyrsa_dir }}
+  args:
+    creates: "{{ openvpn_easyrsa_dir }}"
+
+# EC keys (prime256v1): small, fast on the t4g, and removes the need for a
+# slow DH-params generation (server.conf uses `dh none`).
+- name: Init PKI
+  ansible.builtin.command: ./easyrsa init-pki
+  args:
+    chdir: "{{ openvpn_easyrsa_dir }}"
+    creates: "{{ openvpn_easyrsa_dir }}/pki"
+  environment: &easyrsa_env
+    EASYRSA_BATCH: "1"
+    EASYRSA_ALGO: ec
+    EASYRSA_CURVE: prime256v1
+
+- name: Build CA (nopass)
+  ansible.builtin.command: ./easyrsa build-ca nopass
+  args:
+    chdir: "{{ openvpn_easyrsa_dir }}"
+    creates: "{{ openvpn_easyrsa_dir }}/pki/ca.crt"
+  environment: *easyrsa_env
+
+- name: Issue server certificate
+  ansible.builtin.command: ./easyrsa build-server-full server nopass
+  args:
+    chdir: "{{ openvpn_easyrsa_dir }}"
+    creates: "{{ openvpn_easyrsa_dir }}/pki/issued/server.crt"
+  environment: *easyrsa_env
+
+- name: Issue client certificates (one per person)
+  ansible.builtin.command: ./easyrsa build-client-full {{ item }} nopass
+  args:
+    chdir: "{{ openvpn_easyrsa_dir }}"
+    creates: "{{ openvpn_easyrsa_dir }}/pki/issued/{{ item }}.crt"
+  environment: *easyrsa_env
+  loop: "{{ openvpn_clients }}"
+
+# tls-crypt: encrypts+authenticates the TLS handshake, so port scans and
+# unauthenticated packets are dropped before any TLS work happens.
+- name: Generate tls-crypt key
+  ansible.builtin.command: openvpn --genkey secret /etc/openvpn/server/tc.key
+  args:
+    creates: /etc/openvpn/server/tc.key
+
+- name: Install server config
+  ansible.builtin.template:
+    src: server.conf.j2
+    dest: /etc/openvpn/server/server.conf
+    owner: root
+    group: root
+    mode: "0644"
+  notify: restart openvpn
+
+# MASQUERADE: client traffic leaves the box with its own VPC IP, so every
+# existing "from in-VPC" SG rule (e.g. sonarqube :9000) covers VPN clients
+# with zero SG changes.
+- name: NAT VPN clients to the VPC
+  ansible.builtin.iptables:
+    table: nat
+    chain: POSTROUTING
+    source: "{{ openvpn_client_cidr }}"
+    destination: "{{ openvpn_vpc_cidr }}"
+    jump: MASQUERADE
+    comment: openvpn clients -> vpc
+  notify: persist iptables
+
+- name: Enable + start OpenVPN
+  ansible.builtin.systemd:
+    name: openvpn-server@server
+    enabled: true
+    state: started
+    daemon_reload: true
+
+- name: Install client-profile generator
+  ansible.builtin.template:
+    src: gen-client-ovpn.sh.j2
+    dest: /usr/local/bin/gen-client-ovpn.sh
+    owner: root
+    group: root
+    mode: "0755"
+
+# Renders every client's .ovpn and publishes them as ONE JSON secret
+# ({name: ovpn}). Marker filename encodes the client list, so changing the
+# list re-runs the generator; rm the marker to force a rotation republish.
+- name: Generate + publish client profiles
+  ansible.builtin.command: /usr/local/bin/gen-client-ovpn.sh
+  args:
+    creates: /etc/openvpn/client/.published-{{ openvpn_clients | join('-') }}.done

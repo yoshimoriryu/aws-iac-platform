@@ -1,0 +1,28 @@
+[Unit]
+Description=Procal dora backend (FastAPI)
+After=network-online.target
+Wants=network-online.target
+# Only start after the boot oneshot has pulled the app + rendered the env file.
+Requires=procal-dora-boot.service
+After=procal-dora-boot.service
+
+[Service]
+Type=simple
+User={{ dora_user }}
+Group={{ dora_group }}
+WorkingDirectory={{ dora_home }}
+EnvironmentFile={{ dora_env_file }}
+ExecStart={{ dora_home }}/.venv/bin/python -m uvicorn app.main:app --host 0.0.0.0 --port {{ dora_port }}
+Restart=always
+RestartSec=5
+# needed to bind :80 as a non-root user
+AmbientCapabilities=CAP_NET_BIND_SERVICE
+# hardening
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+ReadWritePaths={{ dora_home }}
+
+[Install]
+WantedBy=multi-user.target

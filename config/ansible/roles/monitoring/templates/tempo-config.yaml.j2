@@ -1,0 +1,27 @@
+# Managed by ansible (roles/monitoring). Single-binary Tempo, local storage,
+# OTLP in (apps export traces here).
+server:
+  http_listen_port: {{ tempo_http_port }}
+  # Loki (same box) already binds the default internal gRPC port 9095.
+  grpc_listen_port: 9096
+
+distributor:
+  receivers:
+    otlp:
+      protocols:
+        grpc:
+          endpoint: 0.0.0.0:4317
+        http:
+          endpoint: 0.0.0.0:4318
+
+storage:
+  trace:
+    backend: local
+    local:
+      path: {{ monitoring_data_dir }}/tempo/blocks
+    wal:
+      path: {{ monitoring_data_dir }}/tempo/wal
+
+compactor:
+  compaction:
+    block_retention: 168h

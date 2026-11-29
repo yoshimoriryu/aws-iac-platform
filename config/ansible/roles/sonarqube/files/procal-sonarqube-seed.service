@@ -1,0 +1,15 @@
+[Unit]
+Description=Procal sonarqube boot-time seed (admin password + CI token -> Secrets Manager)
+After=network-online.target sonarqube.service
+Wants=network-online.target sonarqube.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+# sonarqube can take minutes to come UP on a t4g.medium; the script itself
+# polls with a ~300s budget, give the unit headroom on top.
+TimeoutStartSec=600
+ExecStart=/usr/local/bin/procal-sonarqube-seed.sh
+
+[Install]
+WantedBy=multi-user.target

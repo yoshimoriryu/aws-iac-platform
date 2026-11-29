@@ -1,0 +1,15 @@
+# Managed by ansible (roles/monitoring).
+[Unit]
+Description=Loki (log store)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+User=monitoring
+Group=monitoring
+ExecStart=/usr/local/bin/loki -config.file=/etc/monitoring/loki.yaml
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target

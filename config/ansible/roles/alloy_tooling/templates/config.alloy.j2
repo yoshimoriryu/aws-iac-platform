@@ -1,0 +1,43 @@
+// Managed by Ansible (alloy_tooling role) - do not edit by hand.
+// Host resource metrics -> VictoriaMetrics remote_write.
+
+logging {
+  level = "warn"
+}
+
+prometheus.exporter.unix "host" {
+  set_collectors = [
+{% for collector in alloy_unix_collectors %}
+    "{{ collector }}",
+{% endfor %}
+  ]
+}
+
+prometheus.scrape "host" {
+  job_name        = "{{ alloy_tooling_job }}"
+  targets         = prometheus.exporter.unix.host.targets
+  forward_to      = [prometheus.relabel.instance.receiver]
+  scrape_interval = "{{ alloy_scrape_interval }}"
+}
+
+// Stamp hostname + our job label. The unix exporter's targets carry their own
+// job="integrations/unix", which beats scrape job_name — so rewrite it here.
+prometheus.relabel "instance" {
+  forward_to = [prometheus.remote_write.default.receiver]
+
+  rule {
+    target_label = "instance"
+    replacement  = constants.hostname
+  }
+
+  rule {
+    target_label = "job"
+    replacement  = "{{ alloy_tooling_job }}"
+  }
+}
+
+prometheus.remote_write "default" {
+  endpoint {
+    url = "{{ alloy_remote_write_url }}"
+  }
+}

@@ -1,0 +1,240 @@
+{
+ "uid": "procal-runner",
+ "title": "Procal — tooling boxes",
+ "schemaVersion": 39,
+ "refresh": "1m",
+ "time": {
+  "from": "now-6h",
+  "to": "now"
+ },
+ "timezone": "browser",
+ "editable": true,
+ "panels": [
+  {
+   "type": "row",
+   "title": "Now (per box, via Alloy → VictoriaMetrics)",
+   "gridPos": {"h": 1, "w": 24, "x": 0, "y": 0},
+   "panels": []
+  },
+  {
+   "type": "stat",
+   "title": "CPU now",
+   "gridPos": {"h": 4, "w": 6, "x": 0, "y": 1},
+   "datasource": {"type": "prometheus", "uid": "victoriametrics"},
+   "targets": [
+    {
+     "refId": "A",
+     "expr": "100 * (1 - avg by (job) (rate(node_cpu_seconds_total{job=~\"tooling/.*\",mode=\"idle\"}[5m])))",
+     "legendFormat": "{{job}}"
+    }
+   ],
+   "fieldConfig": {
+    "defaults": {
+     "unit": "percent",
+     "decimals": 0,
+     "thresholds": {
+      "mode": "absolute",
+      "steps": [
+       {"color": "green", "value": null},
+       {"color": "yellow", "value": 70},
+       {"color": "red", "value": 90}
+      ]
+     }
+    },
+    "overrides": []
+   }
+  },
+  {
+   "type": "stat",
+   "title": "RAM used",
+   "gridPos": {"h": 4, "w": 6, "x": 6, "y": 1},
+   "datasource": {"type": "prometheus", "uid": "victoriametrics"},
+   "targets": [
+    {
+     "refId": "A",
+     "expr": "100 * (1 - node_memory_MemAvailable_bytes{job=~\"tooling/.*\"} / node_memory_MemTotal_bytes{job=~\"tooling/.*\"})",
+     "legendFormat": "{{job}}"
+    }
+   ],
+   "fieldConfig": {
+    "defaults": {
+     "unit": "percent",
+     "decimals": 0,
+     "thresholds": {
+      "mode": "absolute",
+      "steps": [
+       {"color": "green", "value": null},
+       {"color": "yellow", "value": 80},
+       {"color": "red", "value": 92}
+      ]
+     }
+    },
+    "overrides": []
+   }
+  },
+  {
+   "type": "stat",
+   "title": "Disk used (/)",
+   "gridPos": {"h": 4, "w": 6, "x": 12, "y": 1},
+   "datasource": {"type": "prometheus", "uid": "victoriametrics"},
+   "targets": [
+    {
+     "refId": "A",
+     "expr": "100 * (1 - node_filesystem_avail_bytes{job=~\"tooling/.*\",mountpoint=\"/\"} / node_filesystem_size_bytes{job=~\"tooling/.*\",mountpoint=\"/\"})",
+     "legendFormat": "{{job}}"
+    }
+   ],
+   "fieldConfig": {
+    "defaults": {
+     "unit": "percent",
+     "decimals": 0,
+     "thresholds": {
+      "mode": "absolute",
+      "steps": [
+       {"color": "green", "value": null},
+       {"color": "yellow", "value": 75},
+       {"color": "red", "value": 90}
+      ]
+     }
+    },
+    "overrides": []
+   }
+  },
+  {
+   "type": "stat",
+   "title": "Runner CPU credits (CloudWatch)",
+   "description": "t4g burst credits — 0 = surcharge/freeze territory. Only CloudWatch has this; instance id must be updated if the runner box is rebuilt.",
+   "gridPos": {"h": 4, "w": 6, "x": 18, "y": 1},
+   "datasource": {"type": "cloudwatch", "uid": "cloudwatch"},
+   "targets": [
+    {
+     "refId": "A",
+     "namespace": "AWS/EC2",
+     "metricName": "CPUCreditBalance",
+     "dimensions": {"InstanceId": "i-0123456789abcdef0"},
+     "statistic": "Average",
+     "period": "300",
+     "region": "ap-southeast-3",
+     "metricQueryType": 0,
+     "metricEditorMode": 0,
+     "matchExact": true,
+     "queryMode": "Metrics",
+     "id": "",
+     "expression": "",
+     "alias": ""
+    }
+   ],
+   "fieldConfig": {
+    "defaults": {
+     "unit": "none",
+     "decimals": 0,
+     "thresholds": {
+      "mode": "absolute",
+      "steps": [
+       {"color": "red", "value": null},
+       {"color": "yellow", "value": 20},
+       {"color": "green", "value": 60}
+      ]
+     }
+    },
+    "overrides": []
+   }
+  },
+  {
+   "type": "row",
+   "title": "Trends",
+   "gridPos": {"h": 1, "w": 24, "x": 0, "y": 5},
+   "panels": []
+  },
+  {
+   "type": "timeseries",
+   "title": "CPU %",
+   "gridPos": {"h": 8, "w": 12, "x": 0, "y": 6},
+   "datasource": {"type": "prometheus", "uid": "victoriametrics"},
+   "targets": [
+    {
+     "refId": "A",
+     "expr": "100 * (1 - avg by (job) (rate(node_cpu_seconds_total{job=~\"tooling/.*\",mode=\"idle\"}[5m])))",
+     "legendFormat": "{{job}}"
+    }
+   ],
+   "fieldConfig": {
+    "defaults": {"unit": "percent", "min": 0, "max": 100},
+    "overrides": []
+   }
+  },
+  {
+   "type": "timeseries",
+   "title": "RAM used %",
+   "gridPos": {"h": 8, "w": 12, "x": 12, "y": 6},
+   "datasource": {"type": "prometheus", "uid": "victoriametrics"},
+   "targets": [
+    {
+     "refId": "A",
+     "expr": "100 * (1 - node_memory_MemAvailable_bytes{job=~\"tooling/.*\"} / node_memory_MemTotal_bytes{job=~\"tooling/.*\"})",
+     "legendFormat": "{{job}}"
+    }
+   ],
+   "fieldConfig": {
+    "defaults": {"unit": "percent", "min": 0, "max": 100},
+    "overrides": []
+   }
+  },
+  {
+   "type": "timeseries",
+   "title": "Disk used % (/)",
+   "gridPos": {"h": 8, "w": 8, "x": 0, "y": 14},
+   "datasource": {"type": "prometheus", "uid": "victoriametrics"},
+   "targets": [
+    {
+     "refId": "A",
+     "expr": "100 * (1 - node_filesystem_avail_bytes{job=~\"tooling/.*\",mountpoint=\"/\"} / node_filesystem_size_bytes{job=~\"tooling/.*\",mountpoint=\"/\"})",
+     "legendFormat": "{{job}}"
+    }
+   ],
+   "fieldConfig": {
+    "defaults": {"unit": "percent", "min": 0, "max": 100},
+    "overrides": []
+   }
+  },
+  {
+   "type": "timeseries",
+   "title": "Load (1m)",
+   "gridPos": {"h": 8, "w": 8, "x": 8, "y": 14},
+   "datasource": {"type": "prometheus", "uid": "victoriametrics"},
+   "targets": [
+    {
+     "refId": "A",
+     "expr": "node_load1{job=~\"tooling/.*\"}",
+     "legendFormat": "{{job}}"
+    }
+   ],
+   "fieldConfig": {
+    "defaults": {"unit": "none", "min": 0},
+    "overrides": []
+   }
+  },
+  {
+   "type": "timeseries",
+   "title": "Network (rx +, tx −)",
+   "gridPos": {"h": 8, "w": 8, "x": 16, "y": 14},
+   "datasource": {"type": "prometheus", "uid": "victoriametrics"},
+   "targets": [
+    {
+     "refId": "A",
+     "expr": "sum by (job) (rate(node_network_receive_bytes_total{job=~\"tooling/.*\",device!=\"lo\"}[5m]))",
+     "legendFormat": "rx {{job}}"
+    },
+    {
+     "refId": "B",
+     "expr": "-sum by (job) (rate(node_network_transmit_bytes_total{job=~\"tooling/.*\",device!=\"lo\"}[5m]))",
+     "legendFormat": "tx {{job}}"
+    }
+   ],
+   "fieldConfig": {
+    "defaults": {"unit": "Bps"},
+    "overrides": []
+   }
+  }
+ ]
+}

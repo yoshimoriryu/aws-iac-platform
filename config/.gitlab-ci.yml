@@ -1,0 +1,508 @@
+stages:
+  - test
+  - build-base
+  - build-service
+  - trigger-plan
+  - provision
+
+default:
+  tags:
+    - linux-arm64
+
+workflow:
+  rules:
+    - if: $CI_PIPELINE_SOURCE == "web"
+    - if: $CI_PIPELINE_SOURCE == "merge_request_event"
+    - if: $CI_COMMIT_BRANCH && $CI_OPEN_MERGE_REQUESTS
+      when: never
+    - if: $CI_COMMIT_BRANCH
+
+.packer_setup:
+  image:
+    name: hashicorp/packer:latest
+    entrypoint: [""]
+  variables:
+    AWS_DEFAULT_REGION: ap-southeast-3
+    AWS_REGION: ap-southeast-3
+  before_script:
+    - apk add --no-cache ansible aws-cli jq bash git coreutils
+    - aws sts get-caller-identity
+
+.molecule_setup:
+  image: python:3.12-slim
+  variables:
+    AWS_DEFAULT_REGION: ap-southeast-3
+    AWS_REGION: ap-southeast-3
+    ANSIBLE_COLLECTIONS: "amazon.aws community.crypto"
+  before_script:
+    - apt-get update && apt-get install -y --no-install-recommends git openssh-client awscli
+    - aws sts get-caller-identity
+    - BASE_AMI=$(aws ssm get-parameter --region $AWS_REGION --name /procal/g1/ami/base --query Parameter.Value --output text)
+    - test -n "$BASE_AMI" && echo "base AMI=$BASE_AMI"
+    - export MOLECULE_AMI=$BASE_AMI
+    - pip install --quiet molecule "molecule-plugins[ec2]" ansible-core boto3 botocore
+    - ansible-galaxy collection install $ANSIBLE_COLLECTIONS
+
+.provision_setup:
+  image: python:3.12-slim
+  variables:
+    AWS_DEFAULT_REGION: ap-southeast-3
+    AWS_REGION: ap-southeast-3
+  before_script:
+    - pip install --quiet awscli
+    - aws sts get-caller-identity
+
+.trigger_setup:
+  image:
+    name: alpine:latest
+    entrypoint: [""]
+  variables:
+    AWS_DEFAULT_REGION: ap-southeast-3
+    AWS_REGION: ap-southeast-3
+  before_script:
+    - apk add --no-cache aws-cli git bash jq curl
+    - aws sts get-caller-identity
+
+# FULL bake (~80 min): plain Ubuntu + CIS + AIDE + all roles. Auto only when
+# hardening or the packer skeleton changes; everything else goes incremental.
+build-base:
+  extends: .packer_setup
+  stage: build-base
+  script:
+    - cd packer
+    - packer init .
+    - packer validate -only="base.amazon-ebs.base" .
+    - packer build -only="base.amazon-ebs.base" .
+  rules:
+    - if: $CI_COMMIT_BRANCH == "main"
+      changes:
+        - packer/base.pkr.hcl
+        - packer/variables.pkr.hcl
+        - packer/plugins.pkr.hcl
+        - ansible/roles/common/tasks/hardening.yaml
+        - ansible/roles/UBUNTU22-CIS/**/*
+        - ansible/requirements.yml
+    - when: manual
+      allow_failure: true
+
+# INCREMENTAL bake (~10-15 min): starts from the CURRENT base AMI (SSM) and
+# re-runs only the light layers (--skip-tags hardening — CIS/AIDE already
+# baked in the source). A commit touching both changesets triggers both
+# bakes; full finishes last so the final SSM value is the full one. AIDE
+# database is NOT re-initialized on incremental (integrity check flags the
+# changed files until the next full bake — accepted). Run a full bake
+# periodically to reset residue.
+build-base-incremental:
+  extends: .packer_setup
+  stage: build-base
+  script:
+    - cd packer
+    - packer init .
+    - BASE=$(aws ssm get-parameter --name /procal/g1/ami/base --query Parameter.Value --output text)
+    - test -n "$BASE" && test "$BASE" != "None"
+    - echo "incremental bake on top of $BASE"
+    - packer validate -only="base.amazon-ebs.base-incr" -var "source_ami=$BASE" -var "ansible_skip_tags=hardening" .
+    - packer build -only="base.amazon-ebs.base-incr" -var "source_ami=$BASE" -var "ansible_skip_tags=hardening" .
+  rules:
+    - if: $CI_COMMIT_BRANCH == "main"
+      changes:
+        - ansible/playbooks/base.yml
+        - ansible/roles/common/**/*
+        - ansible/ansible.cfg
+        - ansible/inventory.ini
+    - when: manual
+      allow_failure: true
+
+build-maps:
+  extends: .packer_setup
+  stage: build-service
+  script:
+    - BASE_AMI=$(aws ssm get-parameter --region $AWS_REGION --name /procal/g1/ami/base --query Parameter.Value --output text)
+    - test -n "$BASE_AMI" && echo "base AMI=$BASE_AMI"
+    - cd packer
+    - packer init .
+    - |
+      packer build -only='maps.*' \
+        -var source_base_ami=$BASE_AMI \
+        -var ssm_prefix=/procal/g1/ami .
+  rules:
+    - if: $CI_COMMIT_BRANCH == "main"
+      changes:
+        - packer/base.pkr.hcl
+        - packer/variables.pkr.hcl
+        - packer/plugins.pkr.hcl
+        - ansible/playbooks/base.yml
+        - ansible/roles/common/**/*
+        - ansible/roles/UBUNTU22-CIS/**/*
+        - ansible/ansible.cfg
+        - ansible/requirements.yml
+        - ansible/inventory.ini
+        - packer/maps.pkr.hcl
+        - ansible/roles/maps/**/*
+        - ansible/roles/nodejs/**/*
+        - ansible/playbooks/maps.yml
+    - when: manual
+      allow_failure: true
+
+build-dora:
+  extends: .packer_setup
+  stage: build-service
+  script:
+    - export SVC_VERSION=${SVC_VERSION:-latest}
+    - BASE_AMI=$(aws ssm get-parameter --region $AWS_REGION --name /procal/g1/ami/base --query Parameter.Value --output text)
+    - test -n "$BASE_AMI" && echo "base AMI=$BASE_AMI version=$SVC_VERSION"
+    - cd packer
+    - packer init .
+    - |
+      packer build -only='dora.*' \
+        -var source_base_ami=$BASE_AMI \
+        -var svc_version=$SVC_VERSION \
+        -var artifacts_bucket=procal-g1-artifacts \
+        -var ssm_prefix=/procal/g1/ami .
+  rules:
+    - if: $CI_COMMIT_BRANCH == "main"
+      changes:
+        - packer/base.pkr.hcl
+        - packer/variables.pkr.hcl
+        - packer/plugins.pkr.hcl
+        - ansible/playbooks/base.yml
+        - ansible/roles/common/**/*
+        - ansible/roles/UBUNTU22-CIS/**/*
+        - ansible/ansible.cfg
+        - ansible/requirements.yml
+        - ansible/inventory.ini
+        - packer/dora.pkr.hcl
+        - ansible/roles/dora/**/*
+        - ansible/roles/python/**/*
+        - ansible/playbooks/dora.yml
+    - when: manual
+      allow_failure: true
+
+build-boots:
+  extends: .packer_setup
+  stage: build-service
+  script:
+    - BASE_AMI=$(aws ssm get-parameter --region $AWS_REGION --name /procal/g1/ami/base --query Parameter.Value --output text)
+    - test -n "$BASE_AMI" && echo "base AMI=$BASE_AMI"
+    - cd packer
+    - packer init .
+    - |
+      packer build -only='boots.*' \
+        -var source_base_ami=$BASE_AMI \
+        -var ssm_prefix=/procal/g1/ami .
+  rules:
+    - if: $CI_COMMIT_BRANCH == "main"
+      changes:
+        - packer/base.pkr.hcl
+        - packer/variables.pkr.hcl
+        - packer/plugins.pkr.hcl
+        - ansible/playbooks/base.yml
+        - ansible/roles/common/**/*
+        - ansible/roles/UBUNTU22-CIS/**/*
+        - ansible/ansible.cfg
+        - ansible/requirements.yml
+        - ansible/inventory.ini
+        - packer/boots.pkr.hcl
+        - ansible/roles/boots/**/*
+        - ansible/playbooks/boots.yml
+    - when: manual
+      allow_failure: true
+
+build-sonarqube:
+  extends: .packer_setup
+  stage: build-service
+  script:
+    - BASE_AMI=$(aws ssm get-parameter --region $AWS_REGION --name /procal/g1/ami/base --query Parameter.Value --output text)
+    - test -n "$BASE_AMI" && echo "base AMI=$BASE_AMI"
+    - cd packer
+    - packer init .
+    - |
+      packer build -only='sonarqube.*' \
+        -var source_base_ami=$BASE_AMI \
+        -var ssm_prefix=/procal/g1/ami .
+  rules:
+    - when: manual
+      allow_failure: true
+
+trigger-plan-maps:
+  extends: .trigger_setup
+  stage: trigger-plan
+  needs: [build-maps]
+  allow_failure: true
+  script:
+    - bash ci/trigger-infra-plan.sh maps
+  rules:
+    - if: $CI_COMMIT_BRANCH == "main"
+      changes:
+        - packer/base.pkr.hcl
+        - packer/variables.pkr.hcl
+        - packer/plugins.pkr.hcl
+        - ansible/playbooks/base.yml
+        - ansible/roles/common/**/*
+        - ansible/roles/UBUNTU22-CIS/**/*
+        - ansible/ansible.cfg
+        - ansible/requirements.yml
+        - ansible/inventory.ini
+        - packer/maps.pkr.hcl
+        - ansible/roles/maps/**/*
+        - ansible/roles/nodejs/**/*
+        - ansible/playbooks/maps.yml
+    - when: manual
+      allow_failure: true
+
+trigger-plan-boots:
+  extends: .trigger_setup
+  stage: trigger-plan
+  needs: [build-boots]
+  allow_failure: true
+  script:
+    - bash ci/trigger-infra-plan.sh boots
+  rules:
+    - if: $CI_COMMIT_BRANCH == "main"
+      changes:
+        - packer/base.pkr.hcl
+        - packer/variables.pkr.hcl
+        - packer/plugins.pkr.hcl
+        - ansible/playbooks/base.yml
+        - ansible/roles/common/**/*
+        - ansible/roles/UBUNTU22-CIS/**/*
+        - ansible/ansible.cfg
+        - ansible/requirements.yml
+        - ansible/inventory.ini
+        - packer/boots.pkr.hcl
+        - ansible/roles/boots/**/*
+        - ansible/playbooks/boots.yml
+    - when: manual
+      allow_failure: true
+
+trigger-plan-dora:
+  extends: .trigger_setup
+  stage: trigger-plan
+  needs: [build-dora]
+  allow_failure: true
+  script:
+    - bash ci/trigger-infra-plan.sh dora
+  rules:
+    - if: $CI_COMMIT_BRANCH == "main"
+      changes:
+        - packer/base.pkr.hcl
+        - packer/variables.pkr.hcl
+        - packer/plugins.pkr.hcl
+        - ansible/playbooks/base.yml
+        - ansible/roles/common/**/*
+        - ansible/roles/UBUNTU22-CIS/**/*
+        - ansible/ansible.cfg
+        - ansible/requirements.yml
+        - ansible/inventory.ini
+        - packer/dora.pkr.hcl
+        - ansible/roles/dora/**/*
+        - ansible/roles/python/**/*
+        - ansible/playbooks/dora.yml
+    - when: manual
+      allow_failure: true
+
+test-dora:
+  extends: .molecule_setup
+  stage: test
+  script:
+    - cd ansible/roles/dora
+    - molecule test || { rc=$?; molecule destroy || true; exit $rc; }
+  rules:
+    - if: $CI_PIPELINE_SOURCE == "merge_request_event"
+      changes:
+        - ansible/roles/dora/**/*
+        - ansible/roles/python/**/*
+        - ansible/playbooks/dora.yml
+    - when: manual
+      allow_failure: true
+
+test-boots:
+  extends: .molecule_setup
+  stage: test
+  script:
+    - cd ansible/roles/boots
+    - molecule test || { rc=$?; molecule destroy || true; exit $rc; }
+  rules:
+    - if: $CI_PIPELINE_SOURCE == "merge_request_event"
+      changes:
+        - ansible/roles/boots/**/*
+        - ansible/playbooks/boots.yml
+    - when: manual
+      allow_failure: true
+
+test-common:
+  extends: .molecule_setup
+  stage: test
+  script:
+    - cd ansible/roles/common
+    - molecule test || { rc=$?; molecule destroy || true; exit $rc; }
+  rules:
+    - if: $CI_PIPELINE_SOURCE == "merge_request_event"
+      changes:
+        - ansible/roles/common/**/*
+        - ansible/playbooks/base.yml
+    - when: manual
+      allow_failure: true
+
+test-maps:
+  extends: .molecule_setup
+  stage: test
+  script:
+    - cd ansible/roles/maps
+    - molecule test || { rc=$?; molecule destroy || true; exit $rc; }
+  rules:
+    - if: $CI_PIPELINE_SOURCE == "merge_request_event"
+      changes:
+        - ansible/roles/maps/**/*
+        - ansible/roles/nodejs/**/*
+        - ansible/playbooks/maps.yml
+    - when: manual
+      allow_failure: true
+
+test-sonarqube:
+  extends: .molecule_setup
+  stage: test
+  script:
+    - cd ansible/roles/sonarqube
+    - molecule test || { rc=$?; molecule destroy || true; exit $rc; }
+  rules:
+    - if: $CI_PIPELINE_SOURCE == "merge_request_event"
+      changes:
+        - ansible/roles/sonarqube/**/*
+        - ansible/playbooks/sonarqube.yml
+    - when: manual
+      allow_failure: true
+
+test-monitoring:
+  extends: .molecule_setup
+  stage: test
+  script:
+    - cd ansible/roles/monitoring
+    - molecule test || { rc=$?; molecule destroy || true; exit $rc; }
+  rules:
+    - if: $CI_PIPELINE_SOURCE == "merge_request_event"
+      changes:
+        - ansible/roles/monitoring/**/*
+        - ansible/playbooks/monitoring.yml
+    - when: manual
+      allow_failure: true
+
+test-openvpn:
+  extends: .molecule_setup
+  stage: test
+  variables:
+    ANSIBLE_COLLECTIONS: "amazon.aws community.crypto ansible.posix"
+  script:
+    - cd ansible/roles/openvpn
+    - molecule test || { rc=$?; molecule destroy || true; exit $rc; }
+  rules:
+    - if: $CI_PIPELINE_SOURCE == "merge_request_event"
+      changes:
+        - ansible/roles/openvpn/**/*
+        - ansible/playbooks/vpn.yml
+    - when: manual
+      allow_failure: true
+
+test-python:
+  extends: .molecule_setup
+  stage: test
+  script:
+    - cd ansible/roles/python
+    - molecule test || { rc=$?; molecule destroy || true; exit $rc; }
+  rules:
+    - if: $CI_PIPELINE_SOURCE == "merge_request_event"
+      changes:
+        - ansible/roles/python/**/*
+    - when: manual
+      allow_failure: true
+
+provision-monitoring:
+  extends: .provision_setup
+  stage: provision
+  script:
+    - tar czf /tmp/monitoring-bundle.tgz ansible/roles/monitoring ansible/playbooks/monitoring.yml
+    - aws s3 cp /tmp/monitoring-bundle.tgz s3://procal-g1-artifacts/ssm-ansible/monitoring-bundle.tgz
+    - |
+      BOX_ID=$(aws ec2 describe-instances \
+        --filters Name=tag:Name,Values=procal-g1-shared-monitoring Name=instance-state-name,Values=running \
+        --query 'Reservations[0].Instances[0].InstanceId' --output text)
+      test "$BOX_ID" != "None" || { echo "no running monitoring box"; exit 1; }
+      CMDS='["dnf install -y -q ansible-core tar gzip","aws s3 cp s3://procal-g1-artifacts/ssm-ansible/monitoring-bundle.tgz /tmp/monitoring-bundle.tgz","mkdir -p /opt/monitoring-cac && tar xzf /tmp/monitoring-bundle.tgz -C /opt/monitoring-cac","cd /opt/monitoring-cac && ANSIBLE_ROLES_PATH=/opt/monitoring-cac/ansible/roles ansible-playbook -i localhost, -c local ansible/playbooks/monitoring.yml"]'
+      CMD_ID=$(aws ssm send-command --instance-ids "$BOX_ID" \
+        --document-name AWS-RunShellScript \
+        --parameters "{\"commands\":$CMDS}" \
+        --query Command.CommandId --output text)
+      echo "ssm command $CMD_ID on $BOX_ID"
+      STATUS=InProgress
+      for i in $(seq 1 90); do
+        STATUS=$(aws ssm get-command-invocation --command-id "$CMD_ID" --instance-id "$BOX_ID" --query Status --output text)
+        case "$STATUS" in Pending|InProgress|Delayed) sleep 10 ;; *) break ;; esac
+      done
+      aws ssm get-command-invocation --command-id "$CMD_ID" --instance-id "$BOX_ID" --query StandardOutputContent --output text | tail -40
+      aws ssm get-command-invocation --command-id "$CMD_ID" --instance-id "$BOX_ID" --query StandardErrorContent --output text | tail -20 >&2
+      test "$STATUS" = "Success"
+  rules:
+    - when: manual
+      allow_failure: true
+
+# Alloy host-metrics agent on the plain-AL2023 tooling boxes (runner +
+# monitoring). Golden-AMI boxes already ship metrics via roles/common.
+provision-tooling-metrics:
+  extends: .provision_setup
+  stage: provision
+  script:
+    - tar czf /tmp/tooling-metrics-bundle.tgz ansible/roles/alloy_tooling ansible/playbooks/tooling-metrics.yml
+    - aws s3 cp /tmp/tooling-metrics-bundle.tgz s3://procal-g1-artifacts/ssm-ansible/tooling-metrics-bundle.tgz
+    - |
+      for BOX in runner monitoring; do
+        BOX_ID=$(aws ec2 describe-instances \
+          --filters Name=tag:Name,Values=procal-g1-shared-$BOX Name=instance-state-name,Values=running \
+          --query 'Reservations[0].Instances[0].InstanceId' --output text)
+        test "$BOX_ID" != "None" || { echo "no running $BOX box"; exit 1; }
+        CMDS='["dnf install -y -q ansible-core tar gzip","aws s3 cp s3://procal-g1-artifacts/ssm-ansible/tooling-metrics-bundle.tgz /tmp/tooling-metrics-bundle.tgz","mkdir -p /opt/tooling-metrics-cac && tar xzf /tmp/tooling-metrics-bundle.tgz -C /opt/tooling-metrics-cac","cd /opt/tooling-metrics-cac && ANSIBLE_ROLES_PATH=/opt/tooling-metrics-cac/ansible/roles ansible-playbook -i localhost, -c local -e alloy_tooling_job=tooling/'$BOX' ansible/playbooks/tooling-metrics.yml"]'
+        CMD_ID=$(aws ssm send-command --instance-ids "$BOX_ID" \
+          --document-name AWS-RunShellScript \
+          --parameters "{\"commands\":$CMDS}" \
+          --query Command.CommandId --output text)
+        echo "ssm command $CMD_ID on $BOX ($BOX_ID)"
+        STATUS=InProgress
+        for i in $(seq 1 60); do
+          STATUS=$(aws ssm get-command-invocation --command-id "$CMD_ID" --instance-id "$BOX_ID" --query Status --output text)
+          case "$STATUS" in Pending|InProgress|Delayed) sleep 10 ;; *) break ;; esac
+        done
+        aws ssm get-command-invocation --command-id "$CMD_ID" --instance-id "$BOX_ID" --query StandardOutputContent --output text | tail -30
+        aws ssm get-command-invocation --command-id "$CMD_ID" --instance-id "$BOX_ID" --query StandardErrorContent --output text | tail -10 >&2
+        test "$STATUS" = "Success"
+      done
+  rules:
+    - when: manual
+      allow_failure: true
+
+provision-vpn:
+  extends: .provision_setup
+  stage: provision
+  script:
+    - tar czf /tmp/vpn-bundle.tgz ansible/roles/openvpn ansible/playbooks/vpn.yml
+    - aws s3 cp /tmp/vpn-bundle.tgz s3://procal-g1-artifacts/ssm-ansible/vpn-bundle.tgz
+    - |
+      VPN_ID=$(aws ec2 describe-instances \
+        --filters Name=tag:Name,Values=procal-g1-vpn Name=instance-state-name,Values=running \
+        --query 'Reservations[0].Instances[0].InstanceId' --output text)
+      test "$VPN_ID" != "None" || { echo "no running procal-g1-vpn box"; exit 1; }
+      CMDS='["export DEBIAN_FRONTEND=noninteractive; apt-get update -q && apt-get install -yq ansible awscli","aws s3 cp s3://procal-g1-artifacts/ssm-ansible/vpn-bundle.tgz /tmp/vpn-bundle.tgz","mkdir -p /opt/vpn-cac && tar xzf /tmp/vpn-bundle.tgz -C /opt/vpn-cac","cd /opt/vpn-cac && ANSIBLE_ROLES_PATH=/opt/vpn-cac/ansible/roles ansible-playbook -i localhost, -c local ansible/playbooks/vpn.yml"]'
+      CMD_ID=$(aws ssm send-command --instance-ids "$VPN_ID" \
+        --document-name AWS-RunShellScript \
+        --parameters "{\"commands\":$CMDS}" \
+        --query Command.CommandId --output text)
+      echo "ssm command $CMD_ID on $VPN_ID"
+      STATUS=InProgress
+      for i in $(seq 1 60); do
+        STATUS=$(aws ssm get-command-invocation --command-id "$CMD_ID" --instance-id "$VPN_ID" --query Status --output text)
+        case "$STATUS" in Pending|InProgress|Delayed) sleep 10 ;; *) break ;; esac
+      done
+      aws ssm get-command-invocation --command-id "$CMD_ID" --instance-id "$VPN_ID" --query StandardOutputContent --output text | tail -40
+      aws ssm get-command-invocation --command-id "$CMD_ID" --instance-id "$VPN_ID" --query StandardErrorContent --output text | tail -20 >&2
+      test "$STATUS" = "Success"
+  rules:
+    - when: manual
+      allow_failure: true

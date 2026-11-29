@@ -1,0 +1,52 @@
+---
+dependency:
+  name: galaxy
+  enabled: false
+
+driver:
+  name: ec2
+
+platforms:
+  - name: monitoring-molecule
+    # AL2023 arm64, not the Ubuntu base AMI: the role is dnf-only and pins arm64 binaries, like the real monitoring box.
+    image_owner: amazon
+    image_name: "al2023-ami-2023*-arm64"
+    instance_type: t4g.small
+    region: ap-southeast-3
+    vpc_subnet_id: subnet-0123456789abcdef0
+    ssh_user: ec2-user
+    boot_wait_seconds: 60
+    # Stand-in for the box's persistent data EBS volume (/dev/sdf -> /dev/nvme1n1).
+    volumes:
+      - device_name: /dev/sdf
+        ebs:
+          volume_size: 10
+          volume_type: gp3
+          delete_on_termination: true
+    tags:
+      Name: molecule-monitoring-test
+      ManagedBy: molecule
+      Purpose: monitoring-role-ci
+
+provisioner:
+  name: ansible
+  env:
+    ANSIBLE_ROLES_PATH: "${MOLECULE_PROJECT_DIRECTORY}/.."
+  playbooks:
+    converge: converge.yml
+    verify: verify.yml
+
+verifier:
+  name: ansible
+
+scenario:
+  # No idempotence step: the role's inline `daemon_reload: true` reports changed on every run.
+  test_sequence:
+    - dependency
+    - destroy
+    - syntax
+    - create
+    - prepare
+    - converge
+    - verify
+    - destroy

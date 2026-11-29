@@ -1,0 +1,22 @@
+#!/usr/bin/env bash
+# Managed by ansible (roles/monitoring). Rotates the factory Grafana admin
+# password and publishes it to Secrets Manager — same model as the sonarqube
+# seed. Marker on the data volume so it survives box replacement only if the
+# volume does (fresh volume => fresh seed).
+set -euo pipefail
+
+MARKER="{{ monitoring_data_dir }}/grafana-seed.done"
+[[ -f "$MARKER" ]] && exit 0
+
+# Meets password policies: hex + upper + digit + special.
+ADMIN_PASSWORD="$(openssl rand -hex 16)Aa1!"
+
+grafana-cli admin reset-admin-password "$ADMIN_PASSWORD" >/dev/null
+
+aws secretsmanager put-secret-value \
+  --region "{{ monitoring_region }}" \
+  --secret-id "{{ grafana_secret_id }}" \
+  --secret-string "$(printf '{"admin_password":"%s"}' "$ADMIN_PASSWORD")" >/dev/null
+
+touch "$MARKER"
+echo "grafana admin credentials published to {{ grafana_secret_id }}"

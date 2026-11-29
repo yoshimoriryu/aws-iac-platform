@@ -1,0 +1,13 @@
+[Unit]
+Description=Procal boots boot-time deploy (SSM-config: ENV from tag, config from SSM, binary from S3)
+After=network-online.target
+Wants=network-online.target
+Before=procal-boots.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/local/bin/procal-boots-boot.sh
+
+[Install]
+WantedBy=multi-user.target

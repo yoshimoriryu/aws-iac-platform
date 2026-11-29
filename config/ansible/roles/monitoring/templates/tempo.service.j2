@@ -1,0 +1,15 @@
+# Managed by ansible (roles/monitoring).
+[Unit]
+Description=Tempo (trace store — OTLP receiver)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+User=monitoring
+Group=monitoring
+ExecStart=/usr/local/bin/tempo -config.file=/etc/monitoring/tempo.yaml
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target

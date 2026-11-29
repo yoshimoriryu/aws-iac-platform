@@ -1,0 +1,16 @@
+---
+- name: Apply CIS Ubuntu 22.04 hardening (Level 1)
+  ansible.builtin.include_role:
+    name: UBUNTU22-CIS
+  vars:
+    ubtu22cis_level_1: true
+    ubtu22cis_level_2: false
+    run_audit: false
+    ubtu22cis_section4: false
+    ubtu22cis_ssh_required: true
+    ubtu22cis_rule_5_2_4: false
+    ubtu22cis_rule_1_4_1: false
+    ubtu22cis_rule_5_4_1_1: false
+    ubtu22cis_config_aide: true
+    ubtu22cis_aide_init_async: 1800
+    ubtu22cis_aide_init_poll: 15

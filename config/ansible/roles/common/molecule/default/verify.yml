@@ -1,0 +1,93 @@
+---
+- name: Verify common role outputs
+  hosts: all
+  become: true
+  gather_facts: false
+
+  tasks:
+    # ---------------- standards ----------------
+    - name: standards | timezone is Asia/Jakarta
+      ansible.builtin.slurp:
+        src: /etc/timezone
+      register: tz
+
+    - name: standards | assert timezone content
+      ansible.builtin.assert:
+        that: (tz.content | b64decode | trim) == "Asia/Jakarta"
+
+    - name: standards | sudo group exists
+      ansible.builtin.command: getent group sudo
+      changed_when: false
+
+    - name: standards | baseline sudoers file stat
+      ansible.builtin.stat:
+        path: /etc/sudoers.d/10-baseline
+      register: sudoers
+
+    - name: standards | assert sudoers file mode/owner
+      ansible.builtin.assert:
+        that:
+          - sudoers.stat.exists
+          - sudoers.stat.mode == "0440"
+          - sudoers.stat.pw_name == "root"
+          - sudoers.stat.gr_name == "root"
+
+    - name: standards | sudoers passes visudo -cf
+      ansible.builtin.command: visudo -cf /etc/sudoers.d/10-baseline
+      changed_when: false
+
+    # ---------------- tooling ----------------
+    - name: tooling | required packages installed
+      ansible.builtin.command: "dpkg-query -W -f=${Status} {{ item }}"
+      register: pkg
+      changed_when: false
+      failed_when: "'install ok installed' not in pkg.stdout"
+      loop:
+        - ca-certificates
+        - curl
+        - wget
+        - dnsutils
+        - jq
+        - git
+        - unzip
+
+    - name: tooling | yq binary is executable
+      ansible.builtin.command: /usr/local/bin/yq --version
+      changed_when: false
+
+    - name: tooling | awscli is callable
+      ansible.builtin.command: aws --version
+      changed_when: false
+
+    # ---------------- observability ----------------
+    - name: observability | grafana apt key present
+      ansible.builtin.stat:
+        path: /etc/apt/keyrings/grafana.asc
+      register: grafana_key
+
+    - name: observability | assert grafana key exists
+      ansible.builtin.assert:
+        that: grafana_key.stat.exists
+
+    - name: observability | alloy package installed
+      ansible.builtin.command: dpkg-query -W -f=${Status} alloy
+      register: alloy_pkg
+      changed_when: false
+      failed_when: "'install ok installed' not in alloy_pkg.stdout"
+
+    - name: observability | alloy config rendered
+      ansible.builtin.stat:
+        path: /etc/alloy/config.alloy
+      register: alloy_cfg
+
+    - name: observability | assert alloy config exists non-empty
+      ansible.builtin.assert:
+        that:
+          - alloy_cfg.stat.exists
+          - alloy_cfg.stat.size > 0
+
+    - name: observability | alloy service is enabled
+      ansible.builtin.command: systemctl is-enabled alloy
+      register: alloy_enabled
+      changed_when: false
+      failed_when: alloy_enabled.stdout | trim != "enabled"

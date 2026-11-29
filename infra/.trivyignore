@@ -1,0 +1,17 @@
+# Egress ke internet (0.0.0.0/0) memang dibutuhkan: instance private keluar via NAT
+# untuk AWS API (S3/SSM/Secrets/SES) & install paket; VPN melayani klien ke internet.
+AWS-0104
+
+# ALB internal (akses via VPN saja) pakai HTTP di dev. HTTPS/ACM dipakai di prd (ALB publik).
+AWS-0054
+
+# Bucket artifact pakai SSE-S3 (AES256) default, bukan CMK. Cukup untuk artifact build dev.
+AWS-0132
+
+# ALB Atlantis memang publik (internal=false): wajib supaya webhook Bitbucket Cloud
+# bisa masuk. Ingress 443 dikunci ke rentang IP egress webhook Bitbucket via SG.
+AWS-0053
+
+# Subnet publik (ALB + NAT instance) memang butuh map_public_ip_on_launch. Hanya
+# subnet publik yang pakai ini; subnet privat (app/RDS) tidak.
+AWS-0164

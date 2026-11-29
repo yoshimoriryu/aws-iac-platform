@@ -1,0 +1,7 @@
+---
+# Only the sonarqube role — `common` is already baked into the base AMI.
+- name: Converge
+  hosts: all
+  become: true
+  roles:
+    - role: sonarqube

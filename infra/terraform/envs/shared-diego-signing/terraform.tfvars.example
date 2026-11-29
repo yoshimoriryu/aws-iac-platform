@@ -1,0 +1,9 @@
+# Copy these two lines into terraform.tfvars and fill them in. Both values are
+# shown in Bitbucket: diego repo -> Repository settings -> Pipelines ->
+# OpenID Connect (identity provider URL, audience, and repository UUID).
+
+# Tail of the audience ari (ari:cloud:bitbucket::workspace/<uuid>) — NO braces.
+bitbucket_workspace_uuid = "00000000-0000-0000-0000-000000000000"
+
+# Repository UUID — KEEP the curly braces (sub claim is {repo-uuid}:{step-uuid}).
+diego_repo_uuid = "{00000000-0000-0000-0000-000000000000}"

@@ -1,0 +1,18 @@
+---
+alloy_version: "1.5.1"
+alloy_zip_url: "https://github.com/grafana/alloy/releases/download/v{{ alloy_version }}/alloy-linux-arm64.zip"
+
+alloy_remote_write_url: "http://monitoring.shared.procal-g1.example.com:9090/api/v1/write"
+alloy_scrape_interval: "30s"
+
+# job label per box, overridden by the provision job (-e alloy_tooling_job=tooling/runner)
+alloy_tooling_job: "tooling"
+
+alloy_unix_collectors:
+  - cpu
+  - meminfo
+  - loadavg
+  - filesystem
+  - diskstats
+  - netdev
+  - uname

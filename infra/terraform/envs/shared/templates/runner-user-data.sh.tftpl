@@ -1,0 +1,121 @@
+#!/bin/bash
+# Self-register this box as Bitbucket self-hosted runner(s) (Linux Docker arm64).
+# OAuth creds are NOT baked here — they're read at boot from Secrets Manager via
+# the instance profile, so they never land in TF state or the launch config.
+#
+# MULTI-RUNNER: we only have REPO admin on Bitbucket (no workspace admin), so
+# runners are repo-scoped — one registered runner PER REPO, all running as
+# containers on THIS one box via a systemd template unit (bb-runner@<repo>).
+# The runner-token secret holds a map: {"runners": {"<repo>": {accountUuid,
+# repositoryUuid, runnerUuid, oauthClientId, oauthClientSecret}, ...}}.
+# A legacy flat single-runner JSON (no "runners" key) still works ("default").
+#
+# Registration logic lives in /usr/local/bin/bb-runner-register so it can be
+# re-run WITHOUT replacing the box (scripts/wire-runner.sh triggers it via SSM
+# after rotating the secret).
+set -euo pipefail
+
+# AL2023 ships neither aws-cli nor jq. Ensure aws-cli v2 (arm64); use python3
+# (present) to parse JSON so we don't depend on jq.
+if ! command -v aws >/dev/null 2>&1; then
+  dnf install -y unzip >/dev/null 2>&1 || true
+  curl -fsSL "https://awscli.amazonaws.com/awscli-exe-linux-aarch64.zip" -o /tmp/awscliv2.zip
+  ( cd /tmp && unzip -oq awscliv2.zip && ./aws/install --update )
+fi
+
+# The base tooling AMI does NOT bake docker, so install + enable it here (the
+# runner runs pipeline steps as docker containers, and bb-runner@.service
+# Requires=docker.service). Idempotent: dnf is a no-op if already present.
+if ! command -v docker >/dev/null 2>&1; then
+  dnf install -y docker >/dev/null 2>&1
+fi
+systemctl enable --now docker
+
+# ---- re-runnable registration script ----------------------------------------
+# region/secret_id are baked by templatefile; everything else is fetched fresh
+# on every run, so a secret rotation only needs this script re-run (SSM).
+cat > /usr/local/bin/bb-runner-register <<'SCRIPTEOF'
+#!/bin/bash
+set -euo pipefail
+
+REGION="${region}"
+SECRET_ID="${secret_id}"
+
+CREDS="$(aws secretsmanager get-secret-value --region "$REGION" --secret-id "$SECRET_ID" --query SecretString --output text)"
+
+# One env file per runner instance (root-only; never in TF state). Wipe first
+# so runners removed from the secret get their units stopped below.
+mkdir -p /etc/bb-runner
+umask 077
+rm -f /etc/bb-runner/*.env
+# CREDS via env var, NOT a stdin pipe — the heredoc already occupies stdin
+# (a pipe here would be silently discarded and json.load would see EOF).
+CREDS_JSON="$CREDS" python3 - <<'PY'
+import json, os
+d = json.loads(os.environ["CREDS_JSON"])
+runners = d.get("runners") or {"default": d}   # legacy flat format fallback
+for name, c in runners.items():
+    lines = ["ACCOUNT_UUID=%s" % c["accountUuid"]]
+    if c.get("repositoryUuid"):
+        lines.append("REPOSITORY_UUID=%s" % c["repositoryUuid"])
+    lines += [
+        "RUNNER_UUID=%s" % c["runnerUuid"],
+        "OAUTH_CLIENT_ID=%s" % c["oauthClientId"],
+        "OAUTH_CLIENT_SECRET=%s" % c["oauthClientSecret"],
+        "RUNTIME_PREREQUISITES_ENABLED=true",
+        "WORKING_DIRECTORY=/tmp",
+    ]
+    open("/etc/bb-runner/%s.env" % name, "w").write("\n".join(lines) + "\n")
+PY
+
+# systemd TEMPLATE unit: one instance per env file (bb-runner@<repo>).
+# restart-always so instances survive reboots + the nightly tooling schedule.
+# `docker run -e NAME` (no value) forwards a variable only when it exists in
+# the service environment, so REPOSITORY_UUID is cleanly absent if unset.
+cat > /etc/systemd/system/bb-runner@.service <<'UNITEOF'
+[Unit]
+Description=Bitbucket self-hosted runner (%i)
+After=docker.service network-online.target
+Requires=docker.service
+Wants=network-online.target
+
+[Service]
+Restart=always
+RestartSec=10
+EnvironmentFile=/etc/bb-runner/%i.env
+ExecStartPre=-/usr/bin/docker rm -f bb-runner-%i
+ExecStart=/usr/bin/docker run --rm --name bb-runner-%i \
+  -e ACCOUNT_UUID -e REPOSITORY_UUID -e RUNNER_UUID -e OAUTH_CLIENT_ID -e OAUTH_CLIENT_SECRET \
+  -e RUNTIME_PREREQUISITES_ENABLED -e WORKING_DIRECTORY \
+  -v /tmp:/tmp -v /var/run/docker.sock:/var/run/docker.sock \
+  -v /var/lib/docker/containers:/var/lib/docker/containers:ro \
+  docker-public.packages.atlassian.com/sox/atlassian/bitbucket-pipelines-runner
+ExecStop=-/usr/bin/docker stop bb-runner-%i
+
+[Install]
+WantedBy=multi-user.target
+UNITEOF
+
+systemctl daemon-reload
+
+# Retire the legacy single-runner unit if this box predates the template unit.
+systemctl disable --now bb-runner.service >/dev/null 2>&1 || true
+rm -f /etc/systemd/system/bb-runner.service
+
+# Stop instances whose env file is gone, then (re)start current ones.
+for u in $(systemctl list-units --all --plain --no-legend 'bb-runner@*.service' | awk '{print $1}'); do
+  inst="$(basename "$u" .service)"; inst="$${inst#bb-runner@}"
+  if [ ! -f "/etc/bb-runner/$inst.env" ]; then
+    systemctl disable --now "$u" >/dev/null 2>&1 || true
+  fi
+done
+for f in /etc/bb-runner/*.env; do
+  [ -e "$f" ] || continue
+  inst="$(basename "$f" .env)"
+  systemctl enable "bb-runner@$inst.service" >/dev/null
+  systemctl restart "bb-runner@$inst.service"
+done
+SCRIPTEOF
+chmod 0755 /usr/local/bin/bb-runner-register
+
+/usr/local/bin/bb-runner-register

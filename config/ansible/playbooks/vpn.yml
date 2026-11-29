@@ -1,0 +1,12 @@
+---
+# OpenVPN server on the procal-g1-vpn box (nonprod-vpn TF project).
+#
+# Runs ON the box (no SSH): bundle this repo's ansible dir to S3, then via SSM
+# the box pulls it and runs `ansible-playbook -i localhost, -c local` — exact
+# runbook in ansible/roles/openvpn/README.md. Requires the nonprod-vpn TF to be
+# applied first (SG 1194/udp, secret container, box IAM).
+- name: Provision OpenVPN server
+  hosts: all
+  become: true
+  roles:
+    - openvpn

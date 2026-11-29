@@ -1,0 +1,10 @@
+---
+# LGTM stack on the procal-g1-shared-monitoring box. Same run model as vpn.yml:
+# bundle to S3, box applies it to itself over SSM (pipeline `custom:
+# provision-monitoring`). Prereq: infra feat/monitoring-stack applied
+# (SG ports, DNS record, grafana secret + box IAM).
+- name: Provision monitoring (LGTM) box
+  hosts: all
+  become: true
+  roles:
+    - monitoring

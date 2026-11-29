@@ -1,0 +1,340 @@
+---
+# Bake-contract assertions. Pins are duplicated from defaults/main.yaml on
+# purpose — if a default drifts, this test fails.
+- name: Verify
+  hosts: all
+  become: true
+  vars:
+    sonarqube_user: sonarqube
+    sonarqube_group: sonarqube
+    sonarqube_home: /opt/sonarqube
+    sonarqube_port: 9000
+    sonarqube_db_name: sonarqube
+    sonarqube_db_user: sonarqube
+    sonarqube_state_dir: /var/lib/procal-sonarqube
+    sonarqube_version: "26.5.0.122743"
+  tasks:
+    - name: Look up the sonarqube service user
+      ansible.builtin.getent:
+        database: passwd
+        key: "{{ sonarqube_user }}"
+
+    - name: sonarqube user is a no-login SYSTEM account
+      vars:
+        pw: "{{ getent_passwd[sonarqube_user] }}"
+      ansible.builtin.assert:
+        that:
+          - pw is defined
+          - pw[1] | int < 1000
+          - pw[5] in ['/usr/sbin/nologin', '/sbin/nologin']
+        fail_msg: "sonarqube user missing, not a system uid, or has a login shell ({{ pw | default('absent') }})"
+        success_msg: "sonarqube user exists as a system account with nologin shell"
+
+    - name: Look up the sonarqube group
+      ansible.builtin.getent:
+        database: group
+        key: "{{ sonarqube_group }}"
+
+    - name: sonarqube group exists
+      ansible.builtin.assert:
+        that:
+          - getent_group[sonarqube_group] is defined
+        fail_msg: "sonarqube group missing"
+
+    - name: Stat the sonarqube install dir
+      ansible.builtin.stat:
+        path: "{{ sonarqube_home }}"
+      register: sq_home
+
+    - name: Install dir is a directory owned by the service user
+      ansible.builtin.assert:
+        that:
+          - sq_home.stat.exists
+          - sq_home.stat.isdir
+          - sq_home.stat.pw_name == sonarqube_user
+          - sq_home.stat.gr_name == sonarqube_group
+        fail_msg: "{{ sonarqube_home }} wrong: {{ sq_home.stat }}"
+
+    - name: Stat the expected distribution subdirs
+      ansible.builtin.stat:
+        path: "{{ sonarqube_home }}/{{ item }}"
+      loop:
+        - conf
+        - lib
+        - elasticsearch
+      register: sq_subdirs
+
+    - name: Distribution subdirs exist and are owned by the service user
+      ansible.builtin.assert:
+        that:
+          - item.stat.exists
+          - item.stat.isdir
+          - item.stat.pw_name == sonarqube_user
+          - item.stat.gr_name == sonarqube_group
+        fail_msg: "{{ item.item }} missing or wrongly owned under {{ sonarqube_home }}"
+      loop: "{{ sq_subdirs.results }}"
+      loop_control:
+        label: "{{ item.item }}"
+
+    - name: Stat the versioned launcher jar (proves the PINNED zip landed)
+      ansible.builtin.stat:
+        path: "{{ sonarqube_home }}/lib/sonar-application-{{ sonarqube_version }}.jar"
+      register: versioned_jar
+
+    - name: Pinned version {{ sonarqube_version }} is what got installed
+      ansible.builtin.assert:
+        that:
+          - versioned_jar.stat.exists
+        fail_msg: >-
+          lib/sonar-application-{{ sonarqube_version }}.jar missing —
+          installed version does not match the pinned default
+
+    - name: Stat the version-agnostic launcher symlink
+      ansible.builtin.stat:
+        path: "{{ sonarqube_home }}/lib/sonar-application.jar"
+      register: jar_link
+
+    - name: Launcher symlink points at the pinned versioned jar
+      ansible.builtin.assert:
+        that:
+          - jar_link.stat.exists
+          - jar_link.stat.islnk
+          - jar_link.stat.lnk_source == sonarqube_home ~ '/lib/sonar-application-' ~ sonarqube_version ~ '.jar'
+        fail_msg: "sonar-application.jar symlink missing or points elsewhere ({{ jar_link.stat.lnk_source | default('absent') }})"
+
+    - name: Stat the raw extracted dir (must have been moved away)
+      ansible.builtin.stat:
+        path: "/opt/sonarqube-{{ sonarqube_version }}"
+      register: raw_dir
+
+    - name: Versioned extract dir was normalised to {{ sonarqube_home }}
+      ansible.builtin.assert:
+        that:
+          - not raw_dir.stat.exists
+        fail_msg: "/opt/sonarqube-{{ sonarqube_version }} still present — mv to {{ sonarqube_home }} did not happen"
+
+    - name: Stat the sysctl drop-in
+      ansible.builtin.stat:
+        path: /etc/sysctl.d/99-sonarqube.conf
+      register: sysctl_file
+
+    - name: Sysctl drop-in is present at 0644
+      ansible.builtin.assert:
+        that:
+          - sysctl_file.stat.exists
+          - sysctl_file.stat.mode == '0644'
+        fail_msg: "/etc/sysctl.d/99-sonarqube.conf missing or not 0644"
+
+    - name: Read the sysctl drop-in
+      ansible.builtin.slurp:
+        path: /etc/sysctl.d/99-sonarqube.conf
+      register: sysctl_raw
+
+    - name: Sysctl drop-in carries the ES bootstrap requirements
+      vars:
+        sysctl_content: "{{ sysctl_raw.content | b64decode }}"
+      ansible.builtin.assert:
+        that:
+          - "'vm.max_map_count=524288' in sysctl_content"
+          - "'fs.file-max=131072' in sysctl_content"
+        fail_msg: "99-sonarqube.conf missing vm.max_map_count/fs.file-max values"
+
+    - name: Query dpkg for the postgresql package
+      ansible.builtin.command: dpkg-query -W -f='${Status}' postgresql
+      register: pg_pkg
+      changed_when: false
+      failed_when: false
+
+    - name: PostgreSQL is installed from apt
+      ansible.builtin.assert:
+        that:
+          - "'install ok installed' in pg_pkg.stdout"
+        fail_msg: "postgresql package not installed (got '{{ pg_pkg.stdout }}')"
+
+    - name: Query is-enabled for postgresql
+      ansible.builtin.command: systemctl is-enabled postgresql
+      register: pg_enabled
+      changed_when: false
+      failed_when: false
+
+    - name: PostgreSQL unit is enabled (comes up on next boot)
+      ansible.builtin.assert:
+        that:
+          - pg_enabled.stdout == 'enabled'
+        fail_msg: "postgresql not enabled (got '{{ pg_enabled.stdout }}')"
+
+    - name: Query for the sonarqube DB role
+      ansible.builtin.shell: >
+        sudo -u postgres psql -tAc
+        "SELECT 1 FROM pg_roles WHERE rolname='{{ sonarqube_db_user }}'"
+      register: pg_role
+      changed_when: false
+
+    - name: Query for the sonarqube database
+      ansible.builtin.shell: >
+        sudo -u postgres psql -tAc
+        "SELECT 1 FROM pg_database WHERE datname='{{ sonarqube_db_name }}'"
+      register: pg_db
+      changed_when: false
+
+    - name: DB role + database were pre-created at bake (password comes at boot)
+      ansible.builtin.assert:
+        that:
+          - pg_role.stdout is search('1')
+          - pg_db.stdout is search('1')
+        fail_msg: "sonarqube DB role or database missing"
+
+    - name: Stat the baked sonar.properties
+      ansible.builtin.stat:
+        path: "{{ sonarqube_home }}/conf/sonar.properties"
+      register: props
+
+    - name: sonar.properties is root:sonarqube 0640
+      ansible.builtin.assert:
+        that:
+          - props.stat.exists
+          - props.stat.pw_name == 'root'
+          - props.stat.gr_name == sonarqube_group
+          - props.stat.mode == '0640'
+        fail_msg: "sonar.properties missing or wrong owner/mode: {{ props.stat }}"
+
+    - name: Read the baked sonar.properties
+      ansible.builtin.slurp:
+        path: "{{ sonarqube_home }}/conf/sonar.properties"
+      register: props_raw
+
+    - name: sonar.properties renders jdbc url/user but carries NO password
+      vars:
+        props_content: "{{ props_raw.content | b64decode }}"
+      ansible.builtin.assert:
+        that:
+          - "'sonar.jdbc.url=jdbc:postgresql://127.0.0.1:5432/' ~ sonarqube_db_name in props_content"
+          - "'sonar.jdbc.username=' ~ sonarqube_db_user in props_content"
+          - "'sonar.web.port=' ~ sonarqube_port in props_content"
+          - "'sonar.jdbc.password' not in props_content"
+        fail_msg: >-
+          sonar.properties wrong: a jdbc password line in the BAKED file means
+          a secret was baked into the AMI — the init oneshot owns that at boot
+
+    - name: Stat the init/seed oneshot scripts
+      ansible.builtin.stat:
+        path: "/usr/local/bin/{{ item }}"
+      loop:
+        - procal-sonarqube-init.sh
+        - procal-sonarqube-seed.sh
+      register: oneshot_scripts
+
+    - name: Init/seed scripts are present and 0755
+      ansible.builtin.assert:
+        that:
+          - item.stat.exists
+          - item.stat.mode == '0755'
+        fail_msg: "{{ item.item }} missing or not 0755"
+      loop: "{{ oneshot_scripts.results }}"
+      loop_control:
+        label: "{{ item.item }}"
+
+    - name: Stat the oneshot marker state dir
+      ansible.builtin.stat:
+        path: "{{ sonarqube_state_dir }}"
+      register: state_dir
+
+    - name: Marker state dir exists at 0755
+      ansible.builtin.assert:
+        that:
+          - state_dir.stat.exists
+          - state_dir.stat.isdir
+          - state_dir.stat.mode == '0755'
+        fail_msg: "{{ sonarqube_state_dir }} missing or not a 0755 dir"
+
+    # Markers absent proves the oneshots never ran at bake.
+    - name: Stat the boot markers that must NOT exist at bake time
+      ansible.builtin.stat:
+        path: "{{ sonarqube_state_dir }}/{{ item }}"
+      loop:
+        - init.done
+        - seed.done
+      register: markers
+
+    - name: No oneshot ran at bake time (markers absent — first boot does it all)
+      ansible.builtin.assert:
+        that:
+          - not item.stat.exists
+        fail_msg: "{{ item.item }} exists — a boot oneshot ran during the bake"
+      loop: "{{ markers.results }}"
+      loop_control:
+        label: "{{ item.item }}"
+
+    - name: Stat all three systemd units
+      ansible.builtin.stat:
+        path: "/etc/systemd/system/{{ item }}"
+      loop:
+        - sonarqube.service
+        - procal-sonarqube-init.service
+        - procal-sonarqube-seed.service
+      register: units
+
+    - name: All three unit files exist at 0644
+      ansible.builtin.assert:
+        that:
+          - item.stat.exists
+          - item.stat.mode == '0644'
+        fail_msg: "unit {{ item.item }} missing or not 0644"
+      loop: "{{ units.results }}"
+      loop_control:
+        label: "{{ item.item }}"
+
+    - name: Read the rendered sonarqube.service
+      ansible.builtin.slurp:
+        path: /etc/systemd/system/sonarqube.service
+      register: svc_raw
+
+    - name: sonarqube.service renders the expected values
+      vars:
+        svc: "{{ svc_raw.content | b64decode }}"
+      ansible.builtin.assert:
+        that:
+          - "'User=' ~ sonarqube_user in svc"
+          - "'Group=' ~ sonarqube_group in svc"
+          - "'WorkingDirectory=' ~ sonarqube_home in svc"
+          - "'ExecStart=/usr/bin/java -jar ' ~ sonarqube_home ~ '/lib/sonar-application.jar' in svc"
+          - "'Requires=procal-sonarqube-init.service' in svc"
+        fail_msg: "sonarqube.service missing an expected rendered value"
+
+    - name: Query is-enabled for all three units
+      ansible.builtin.command: "systemctl is-enabled {{ item }}"
+      loop:
+        - sonarqube.service
+        - procal-sonarqube-init.service
+        - procal-sonarqube-seed.service
+      register: is_enabled
+      changed_when: false
+      failed_when: false
+
+    - name: All three units are ENABLED (come up on next boot)
+      ansible.builtin.assert:
+        that:
+          - item.stdout == 'enabled'
+        fail_msg: "{{ item.item }} not enabled (got '{{ item.stdout }}')"
+      loop: "{{ is_enabled.results }}"
+      loop_control:
+        label: "{{ item.item }}"
+
+    - name: Query is-active for all three units
+      ansible.builtin.command: "systemctl is-active {{ item }}"
+      loop:
+        - sonarqube.service
+        - procal-sonarqube-init.service
+        - procal-sonarqube-seed.service
+      register: is_active
+      changed_when: false
+      failed_when: false
+
+    - name: NOTHING is STARTED at bake time (2GB box cannot run SonarQube)
+      ansible.builtin.assert:
+        that:
+          - item.stdout != 'active'
+        fail_msg: "{{ item.item }} should not be active at bake time (got '{{ item.stdout }}')"
+      loop: "{{ is_active.results }}"
+      loop_control:
+        label: "{{ item.item }}"

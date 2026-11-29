@@ -1,0 +1,84 @@
+---
+# ---------- CA trust ----------
+- name: Ensure CA certificates are present and updated
+  ansible.builtin.apt:
+    name: ca-certificates
+    state: latest
+    update_cache: true
+
+# ---------- Base packages ----------
+- name: Install operational tooling packages
+  ansible.builtin.apt:
+    name:
+      - curl
+      - wget
+      - dnsutils
+      - netcat-openbsd
+      - tcpdump
+      - iproute2
+      - net-tools
+      - traceroute
+      - mtr-tiny
+      - jq
+      - git
+      - tar
+      - gzip
+      - unzip
+    state: present
+    update_cache: true
+
+- name: Install yq (YAML processor)
+  ansible.builtin.get_url:
+    url: "https://github.com/mikefarah/yq/releases/download/v4.53.3/yq_linux_arm64"
+    dest: /usr/local/bin/yq
+    owner: root
+    group: root
+    mode: "0755"
+
+# ---------- awscli v2 ----------
+- name: Check whether awscli v2 is already installed
+  ansible.builtin.command: aws --version
+  register: aws_version_check
+  changed_when: false
+  failed_when: false
+
+- name: Download awscli v2 installer
+  ansible.builtin.get_url:
+    url: "https://awscli.amazonaws.com/awscli-exe-linux-aarch64-2.35.14.zip"
+    dest: /tmp/awscliv2.zip
+    mode: "0644"
+  when: aws_version_check.rc != 0
+
+- name: Unzip awscli v2 installer
+  ansible.builtin.unarchive:
+    src: /tmp/awscliv2.zip
+    dest: /tmp
+    remote_src: true
+  when: aws_version_check.rc != 0
+
+- name: Run awscli v2 installer
+  ansible.builtin.command: /tmp/aws/install
+  when: aws_version_check.rc != 0
+  changed_when: true
+
+- name: Clean up awscli installer files
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: absent
+  loop:
+    - /tmp/awscliv2.zip
+    - /tmp/aws
+
+# ---------- SSM agent ----------
+- name: Install Amazon SSM agent (snap)
+  community.general.snap:
+    name: amazon-ssm-agent
+    classic: true
+  when: install_ssm_agent | bool
+
+- name: Ensure SSM agent service is enabled and running
+  ansible.builtin.service:
+    name: snap.amazon-ssm-agent.amazon-ssm-agent.service
+    enabled: true
+    state: started
+  when: install_ssm_agent | bool

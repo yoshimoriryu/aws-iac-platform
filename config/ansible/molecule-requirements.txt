@@ -1,0 +1,16 @@
+# Molecule test tooling for the dora role (EC2 driver).
+#
+# Needs Python >=3.10 (molecule 6+/26.x dropped 3.9). Use brew python@3.13:
+#   /opt/homebrew/opt/python@3.13/bin/python3.13 -m venv .molvenv
+#   .molvenv/bin/pip install -r ansible/molecule-requirements.txt
+#   .molvenv/bin/ansible-galaxy collection install amazon.aws community.crypto
+#
+# Run (venv/bin on PATH; valid AWS creds for 123456789012, e.g. `aws sso login`):
+#   export PATH="$PWD/.molvenv/bin:$PATH"
+#   export AWS_DEFAULT_REGION=ap-southeast-3
+#   cd ansible/roles/dora && molecule test
+molecule>=26,<27
+molecule-plugins[ec2]
+ansible-core>=2.19
+boto3
+botocore

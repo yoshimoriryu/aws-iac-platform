@@ -1,0 +1,13 @@
+title = "aws-iac-platform gitleaks config"
+
+[extend]
+useDefault = true
+
+[[allowlists]]
+description = "SonarQube ships with the documented factory default login admin/admin; the seed script rotates it on first boot."
+paths = ['''config/ansible/roles/sonarqube/templates/procal-sonarqube-seed\.sh\.j2''']
+regexes = ['''-u admin:admin''']
+
+[[allowlists]]
+description = "Placeholder master password in a mock-provider Terraform test fixture."
+paths = ['''infra/terraform/modules/aws/database/rds/tests/rds\.tftest\.hcl''']

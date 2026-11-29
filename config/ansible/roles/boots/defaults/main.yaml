@@ -1,0 +1,7 @@
+---
+# boots role defaults
+boots_user: procal
+boots_group: procal
+boots_home: /opt/procal-boots
+boots_bin: /opt/procal-boots/boots
+boots_env_file: /etc/procal-boots.env

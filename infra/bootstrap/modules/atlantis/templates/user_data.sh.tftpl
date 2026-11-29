@@ -1,0 +1,195 @@
+#!/bin/bash
+# Atlantis bootstrap (AL2023 arm64). Idempotent-ish: cloud-init runs this once
+# at first boot. Designed to survive NAT-not-ready-at-boot via a connectivity
+# wait loop + curl retries, so the module needs no explicit NAT/route depends_on.
+set -euo pipefail
+exec > >(tee /var/log/atlantis-bootstrap.log) 2>&1
+echo "atlantis-bootstrap start: $(date -u)"
+
+ATLANTIS_VERSION="${atlantis_version}"
+TERRAFORM_VERSION="${terraform_version}"
+CONFTEST_VERSION="${conftest_version}"
+SECRET_NAME="${gitlab_secret_name}"
+REGION="${region}"
+
+# --- wait for egress (private subnet; NAT route may not be live at boot) ---
+until curl -fsS --max-time 5 https://releases.hashicorp.com/ >/dev/null 2>&1; do
+  echo "waiting for NAT egress..."
+  sleep 5
+done
+
+dnf install -y unzip jq git
+
+# --- terraform (Atlantis shells out to it; must be on PATH) ---
+curl -fsSL --retry 5 --retry-delay 5 -o /tmp/tf.zip \
+  "https://releases.hashicorp.com/terraform/$${TERRAFORM_VERSION}/terraform_$${TERRAFORM_VERSION}_linux_arm64.zip"
+unzip -o /tmp/tf.zip -d /usr/local/bin/
+chmod +x /usr/local/bin/terraform
+
+curl -fsSL --retry 5 --retry-delay 5 -o /tmp/atlantis.zip \
+  "https://github.com/runatlantis/atlantis/releases/download/v$${ATLANTIS_VERSION}/atlantis_linux_arm64.zip"
+unzip -o /tmp/atlantis.zip -d /usr/local/bin/
+chmod +x /usr/local/bin/atlantis
+
+# --- conftest (Atlantis policy_check engine; must be on PATH) ---
+curl -fsSL --retry 5 --retry-delay 5 -o /tmp/conftest.tar.gz \
+  "https://github.com/open-policy-agent/conftest/releases/download/v$${CONFTEST_VERSION}/conftest_$${CONFTEST_VERSION}_Linux_arm64.tar.gz"
+tar -xzf /tmp/conftest.tar.gz -C /usr/local/bin/ conftest
+chmod +x /usr/local/bin/conftest
+
+# --- policy-as-code: bake rego policies (server-side = a PR cannot weaken them) ---
+install -d /etc/atlantis-policies
+%{ for name, content in policy_files ~}
+cat > /etc/atlantis-policies/${name} <<'REGO'
+${content}
+REGO
+%{ endfor ~}
+
+id atlantis >/dev/null 2>&1 || useradd --system --home /var/lib/atlantis --create-home atlantis
+install -d -o atlantis -g atlantis /var/lib/atlantis
+
+# --- AI plan summary: baked server-side like the policies (a PR cannot alter
+# it). Runs as a post-plan workflow step; risky plans only; fail-open. Reads
+# gemini_api_key from the same GitLab-creds secret at run time (rotation needs
+# no restart; key absent = silent no-op).
+# NOTE: must stay AFTER the useradd above — the chown references group
+# "atlantis", and set -e kills the whole bootstrap on a bad chown.
+cat > /usr/local/bin/atlantis-ai-plan-summary.sh <<'AISCRIPT'
+${ai_summary_script}
+AISCRIPT
+chmod +x /usr/local/bin/atlantis-ai-plan-summary.sh
+cat > /etc/atlantis-ai.env <<EOF
+AI_SECRET_NAME=$${SECRET_NAME}
+AI_REGION=$${REGION}
+EOF
+chmod 640 /etc/atlantis-ai.env
+chown root:atlantis /etc/atlantis-ai.env
+
+# --- pull GitLab creds from Secrets Manager (instance-profile auth) ---
+# The secret value is injected out-of-band, so it may be absent/empty when this
+# box first boots. Poll until user + token are present (cloud-init runs once;
+# polling here lets the operator inject the value any time without a reboot).
+GL_USER=""; GL_TOKEN=""; WEBHOOK_SECRET=""
+for i in $(seq 1 60); do
+  CREDS=$(aws secretsmanager get-secret-value --region "$${REGION}" \
+    --secret-id "$${SECRET_NAME}" --query SecretString --output text 2>/dev/null || true)
+  if [ -n "$${CREDS}" ]; then
+    GL_USER=$(echo "$${CREDS}" | jq -r '.gitlab_user // empty')
+    GL_TOKEN=$(echo "$${CREDS}" | jq -r '.gitlab_token // empty')
+    WEBHOOK_SECRET=$(echo "$${CREDS}" | jq -r '.webhook_secret // empty')
+  fi
+  if [ -n "$${GL_USER}" ] && [ -n "$${GL_TOKEN}" ]; then
+    break
+  fi
+  echo "waiting for atlantis-gitlab secret to be populated ($${i}/60)..."
+  sleep 10
+done
+
+# gitlab_user is the bot username of the procal-g1 group access token (scope:
+# api, role Maintainer); gitlab_token is the token value. One identity for both
+# git and API — no per-protocol username split like Bitbucket Cloud needed.
+cat > /etc/atlantis.env <<EOF
+ATLANTIS_ATLANTIS_URL=${atlantis_url}
+ATLANTIS_PORT=${atlantis_port}
+ATLANTIS_REPO_ALLOWLIST=${repo_allowlist}
+ATLANTIS_GITLAB_USER=$${GL_USER}
+ATLANTIS_GITLAB_TOKEN=$${GL_TOKEN}
+ATLANTIS_DATA_DIR=/var/lib/atlantis
+ATLANTIS_WRITE_GIT_CREDS=true
+ATLANTIS_REPO_CONFIG=/etc/atlantis-repos.yaml
+ATLANTIS_ENABLE_POLICY_CHECKS=true
+EOF
+
+# Server-side repo config: the envs use a partial S3 backend (backend.hcl), so
+# Atlantis must run `init` with -backend-config=backend.hcl (the pipeline does
+# the same). Defined server-side so no atlantis.yaml is required in the repo.
+cat > /etc/atlantis-repos.yaml <<'EOF'
+repos:
+  - id: /.*/
+    workflow: s3backend
+    # Guardrail: `atlantis apply` is refused unless the MR is approved, mergeable,
+    # and not behind main. `approved` uses GitLab MR approvals; `mergeable` needs
+    # main protected on GitLab. Careful with "Pipelines must succeed" on the
+    # project: Atlantis posts commit statuses that GitLab counts as a pipeline,
+    # which can deadlock merge checks (see Atlantis GitLab docs).
+    apply_requirements: [approved, mergeable, undiverged]
+# Policy-as-code: conftest/OPA runs on every plan; a failing policy blocks apply.
+# Policies are baked at /etc/atlantis-policies (server-side = a PR cannot weaken
+# them). Only an owner below can override a failure by approving; empty => a
+# failing policy must be fixed in code (no override).
+policies:
+%{ if length(policy_owners) > 0 ~}
+  owners:
+    users:
+%{ for u in policy_owners ~}
+      - ${u}
+%{ endfor ~}
+%{ endif ~}
+  policy_sets:
+    - name: procal-baseline
+      path: /etc/atlantis-policies
+      source: local
+workflows:
+  s3backend:
+    plan:
+      steps:
+        - init:
+            extra_args: ["-backend-config=backend.hcl"]
+        # Compact plan comment: suppress the full diff, post only the summary
+        # (Plan: line + changed-resource headers). $PLANFILE is still produced,
+        # so apply and policy_check are unaffected. Full diff: Atlantis jobs UI.
+        - run: |
+            TF="/var/lib/atlantis/bin/terraform$ATLANTIS_TERRAFORM_VERSION"
+            [ -x "$TF" ] || TF=terraform
+            # Honour `atlantis plan -- -destroy`. Atlantis backslash-escapes EACH
+            # char of $COMMENT_ARGS (e.g. \-\d\e\s\t\r\o\y), so a plain *destroy*
+            # match fails — strip backslashes first, then look for "destroy".
+            EXTRA=""
+            if printf '%s' "$COMMENT_ARGS" | tr -d '\\' | grep -q destroy; then EXTRA="-destroy"; fi
+            "$TF" plan -input=false -no-color $EXTRA -out="$PLANFILE" > plan.log 2>&1 || { echo "PLAN FAILED:"; tail -n 60 plan.log; exit 1; }
+            echo "=== Plan summary (full diff in Atlantis jobs UI) ==="
+            grep -E '^(Plan:|No changes|  # )' plan.log || echo "(no resource changes)"
+        # AI blast-radius note (server-side script, risky plans only, fail-open:
+        # can never fail the plan). Its output is appended to this plan comment.
+        - run: /usr/local/bin/atlantis-ai-plan-summary.sh
+    policy_check:
+      steps:
+        - show
+        - policy_check
+    apply:
+      steps:
+        - apply
+EOF
+chown atlantis:atlantis /etc/atlantis-repos.yaml
+
+# Set only when present so an empty secret value doesn't crash the server;
+# without it Atlantis accepts unauthenticated webhook posts (ALB SG still
+# limits sources to GitLab.com egress ranges + admin CIDRs).
+if [ -n "$${WEBHOOK_SECRET}" ]; then
+  echo "ATLANTIS_GITLAB_WEBHOOK_SECRET=$${WEBHOOK_SECRET}" >> /etc/atlantis.env
+fi
+chmod 600 /etc/atlantis.env
+chown atlantis:atlantis /etc/atlantis.env
+
+cat > /etc/systemd/system/atlantis.service <<'EOF'
+[Unit]
+Description=Atlantis
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+User=atlantis
+Group=atlantis
+EnvironmentFile=/etc/atlantis.env
+ExecStart=/usr/local/bin/atlantis server
+Restart=always
+RestartSec=5
+AmbientCapabilities=CAP_NET_BIND_SERVICE
+
+[Install]
+WantedBy=multi-user.target
+EOF
+
+systemctl daemon-reload
+systemctl enable --now atlantis
+echo "atlantis-bootstrap done: $(date -u)"

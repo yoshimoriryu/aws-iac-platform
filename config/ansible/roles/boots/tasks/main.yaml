@@ -1,0 +1,77 @@
+---
+# boots role tasks (SSM-config / pull-at-boot: deps-only AMI with a BAKED boot oneshot).
+# The hardened base AMI already provides OS hardening, SSM agent, awscli, Alloy, so
+# this role stays thin: user, empty app dir, baked boot logic, systemd units.
+#
+# There is NO Terraform user-data. The AMI bakes the BOOT LOGIC itself:
+# procal-boots-boot.service is a oneshot that, at boot, reads ENV from the
+# instance's own `Environment` TAG via IMDS metadata-tags, reads the pinned
+# version + non-secret config from SSM, pulls the pinned binary from S3 into
+# /opt/procal-boots, and renders /etc/procal-boots.env. The binary is NOT baked
+# — /opt/procal-boots is created here but stays EMPTY in the AMI.
+#
+# Both units are ENABLED (not started) so they come up on the next boot; the boot
+# oneshot runs Before= procal-boots.service, which Requires= it.
+#
+# INFRA CONTRACT: instances MUST launch with instance metadata tags enabled and an
+# `Environment` tag (dev|stg|prd) — the boot oneshot fails fast otherwise.
+
+- name: Create procal group
+  ansible.builtin.group:
+    name: "{{ boots_group }}"
+    system: true
+
+- name: Create procal service user (no login shell)
+  ansible.builtin.user:
+    name: "{{ boots_user }}"
+    group: "{{ boots_group }}"
+    system: true
+    shell: /usr/sbin/nologin
+    home: "{{ boots_home }}"
+    create_home: true
+
+- name: Ensure app directory exists (stays EMPTY in the AMI; binary pulled at boot)
+  ansible.builtin.file:
+    path: "{{ boots_home }}"
+    state: directory
+    owner: "{{ boots_user }}"
+    group: "{{ boots_group }}"
+    mode: "0755"
+
+- name: Install boot-time deploy script (baked boot logic — no user-data)
+  ansible.builtin.copy:
+    src: procal-boots-boot.sh
+    dest: /usr/local/bin/procal-boots-boot.sh
+    owner: root
+    group: root
+    mode: "0755"
+
+- name: Install boot oneshot systemd unit
+  ansible.builtin.copy:
+    src: procal-boots-boot.service
+    dest: /etc/systemd/system/procal-boots-boot.service
+    owner: root
+    group: root
+    mode: "0644"
+  notify: reload systemd
+
+- name: Install boots service unit (rendered from Jinja)
+  ansible.builtin.template:
+    src: procal-boots.service.j2
+    dest: /etc/systemd/system/procal-boots.service
+    owner: root
+    group: root
+    mode: "0644"
+  notify: reload systemd
+
+- name: Enable boot oneshot (do NOT start — no binary at bake time)
+  ansible.builtin.systemd:
+    name: procal-boots-boot.service
+    enabled: true
+    daemon_reload: true
+
+- name: Enable boots service (do NOT start — no binary at bake time)
+  ansible.builtin.systemd:
+    name: procal-boots.service
+    enabled: true
+    daemon_reload: true

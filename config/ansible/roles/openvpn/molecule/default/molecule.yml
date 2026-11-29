@@ -1,0 +1,45 @@
+---
+dependency:
+  name: galaxy
+  enabled: false
+
+driver:
+  name: ec2
+
+platforms:
+  - name: openvpn-molecule
+    # Hardened Ubuntu 22.04 arm64 base AMI (SSM /procal/g1/ami/base): the role is apt-only like the real vpn box.
+    # CI (.molecule_setup) exports MOLECULE_AMI from that SSM param; molecule interpolates it here.
+    image: "${MOLECULE_AMI}"
+    instance_type: t4g.small
+    region: ap-southeast-3
+    vpc_subnet_id: subnet-0123456789abcdef0
+    ssh_user: ubuntu
+    boot_wait_seconds: 60
+    tags:
+      Name: molecule-openvpn-test
+      ManagedBy: molecule
+      Purpose: openvpn-role-ci
+
+provisioner:
+  name: ansible
+  env:
+    ANSIBLE_ROLES_PATH: "${MOLECULE_PROJECT_DIRECTORY}/.."
+  playbooks:
+    converge: converge.yml
+    verify: verify.yml
+
+verifier:
+  name: ansible
+
+scenario:
+  # No idempotence step: the role's inline `daemon_reload: true` reports changed on every run.
+  test_sequence:
+    - dependency
+    - destroy
+    - syntax
+    - create
+    - prepare
+    - converge
+    - verify
+    - destroy

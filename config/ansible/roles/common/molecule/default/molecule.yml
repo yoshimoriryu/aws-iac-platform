@@ -1,0 +1,39 @@
+---
+driver:
+  name: default
+
+platforms:
+  - name: common-test
+    region: ap-southeast-3
+    instance_type: t4g.small
+    image_owner: "099720109477"
+    image_name: "ubuntu/images/hvm-ssd/ubuntu-jammy-22.04-arm64-server-*"
+    root_device_name: /dev/sda1
+    boot_wait_seconds: 30
+    vpc_id: "vpc-0123456789abcdef0"
+    subnet_id: "subnet-0123456789abcdef0"
+    tags:
+      Name: molecule-common-test
+      ManagedBy: molecule
+      Role: common
+
+provisioner:
+  name: ansible
+  env:
+    ANSIBLE_ROLES_PATH: "${MOLECULE_PROJECT_DIRECTORY}/.."
+  config_options:
+    defaults:
+      interpreter_python: auto_silent
+      callbacks_enabled: profile_tasks, timer
+      host_key_checking: false
+
+verifier:
+  name: ansible
+
+scenario:
+  test_sequence:
+    - dependency
+    - create
+    - converge
+    - verify
+    - destroy

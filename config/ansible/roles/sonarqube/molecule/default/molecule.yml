@@ -1,0 +1,51 @@
+---
+# EC2 driver (not docker): real Graviton/systemd, the same substrate as the
+# packer bake. Nothing may run at bake — a 2GB t4g.small cannot run SonarQube.
+dependency:
+  name: galaxy
+  enabled: false
+
+driver:
+  name: ec2
+
+platforms:
+  - name: sonarqube-molecule
+    # Base AMI from SSM /procal/g1/ami/base. CI (.molecule_setup) fetches it
+    # and exports MOLECULE_AMI; molecule interpolates it here.
+    image: "${MOLECULE_AMI}"
+    # arm64 to match the Graviton base AMI; 2GB suffices — nothing is started.
+    instance_type: t4g.small
+    region: ap-southeast-3
+    # Public subnet so molecule can SSH in (private/ALB subnets need the VPN).
+    vpc_subnet_id: subnet-0123456789abcdef0
+    # The AMI's existing user — avoids CIS sshd AllowUsers tripping a new user.
+    ssh_user: ubuntu
+    boot_wait_seconds: 60
+    tags:
+      Name: molecule-sonarqube-test
+      ManagedBy: molecule
+      Purpose: sonarqube-role-ci
+
+provisioner:
+  name: ansible
+  env:
+    ANSIBLE_ROLES_PATH: "${MOLECULE_PROJECT_DIRECTORY}/.."
+  playbooks:
+    converge: converge.yml
+    verify: verify.yml
+
+verifier:
+  name: ansible
+
+# explicit sequence: no cleanup.yml exists and molecule fails "missing" actions
+scenario:
+  test_sequence:
+    - dependency
+    - destroy
+    - syntax
+    - create
+    - prepare
+    - converge
+    - idempotence
+    - verify
+    - destroy

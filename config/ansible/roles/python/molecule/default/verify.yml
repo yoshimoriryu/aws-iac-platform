@@ -1,0 +1,73 @@
+---
+- name: Verify
+  hosts: all
+  become: true
+  tasks:
+    - name: Query dpkg for the runtime packages
+      ansible.builtin.command: "dpkg-query -W -f='${Status}' {{ item }}"
+      loop:
+        - python3
+        - python3-venv
+        - python3-pip
+      register: pkgs
+      changed_when: false
+      failed_when: false
+
+    - name: python3 + python3-venv + python3-pip are installed
+      ansible.builtin.assert:
+        that:
+          - item.rc == 0
+          - "'install ok installed' in item.stdout"
+        fail_msg: "{{ item.item }} is not installed"
+      loop: "{{ pkgs.results }}"
+      loop_control:
+        label: "{{ item.item }}"
+
+    - name: Query the python3 version
+      ansible.builtin.command: python3 --version
+      register: pyver
+      changed_when: false
+
+    - name: python3 is jammy's native 3.10
+      ansible.builtin.assert:
+        that:
+          - pyver.stdout.startswith('Python 3.10.')
+        fail_msg: >-
+          expected jammy-native Python 3.10 (matches the prebuilt dora venv),
+          got '{{ pyver.stdout }}'
+
+    - name: Create a smoke-test venv
+      ansible.builtin.command: python3 -m venv /tmp/molecule-python-venv-smoke
+      args:
+        creates: /tmp/molecule-python-venv-smoke/bin/python3
+
+    - name: Smoke-test venv has a working pip
+      ansible.builtin.command: /tmp/molecule-python-venv-smoke/bin/pip --version
+      changed_when: false
+
+    - name: Clean up the smoke-test venv
+      ansible.builtin.file:
+        path: /tmp/molecule-python-venv-smoke
+        state: absent
+
+    - name: Query dpkg for build-toolchain packages that must be ABSENT
+      ansible.builtin.command: "dpkg-query -W -f='${Status}' {{ item }}"
+      loop:
+        - gcc
+        - build-essential
+        - libpq-dev
+      register: toolchain
+      changed_when: false
+      failed_when: false
+
+    - name: No build toolchain is installed (wheels are prebuilt + self-contained)
+      ansible.builtin.assert:
+        that:
+          - item.rc != 0 or 'install ok installed' not in item.stdout
+        fail_msg: >-
+          {{ item.item }} is installed — the python role's contract is a
+          runtime-only image (no build toolchain; the asyncpg wheel is
+          self-contained)
+      loop: "{{ toolchain.results }}"
+      loop_control:
+        label: "{{ item.item }}"

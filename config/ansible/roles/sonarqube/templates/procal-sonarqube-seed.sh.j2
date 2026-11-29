@@ -1,0 +1,106 @@
+#!/usr/bin/env bash
+#
+# procal-sonarqube-seed.sh — BOOT-TIME seed for sonarqube (rendered by ansible).
+#
+# Runs as the `procal-sonarqube-seed.service` oneshot AFTER sonarqube.service.
+# This LOGIC is BAKED into the AMI — there is NO Terraform user-data. On each
+# fresh box it:
+#   1. waits for http://127.0.0.1:{{ sonarqube_port }}/api/system/status == UP (~300s, fail loud)
+#   2. rotates the factory admin/admin password to a random one
+#   3. mints a global analysis token (ci-global) for CI scanners
+#   4. writes {"admin_password", "ci_token"} to Secrets Manager so humans/CI
+#      read credentials from AWS, never from the box
+#
+# IDEMPOTENT per box via a marker file, written ONLY on full success — a partial
+# failure keeps the unit failed (visible in systemd) and retries on next boot.
+# NOTE: if it fails AFTER step 2 the factory password is already gone; the
+# accepted recovery is box replacement (factory-reset design), not manual fixup.
+#
+# INFRA CONTRACT: the instance role must allow
+# secretsmanager:PutSecretValue on {{ sonarqube_secret_id }} (infra side).
+
+set -euo pipefail
+
+MARKER="{{ sonarqube_state_dir }}/seed.done"
+BASE_URL="http://127.0.0.1:{{ sonarqube_port }}"
+SECRET_ID="{{ sonarqube_secret_id }}"
+IMDS="http://169.254.169.254/latest"
+
+log() { echo "[procal-sonarqube-seed] $*"; }
+die() { echo "[procal-sonarqube-seed] FATAL: $*" >&2; exit 1; }
+
+if [[ -f "$MARKER" ]]; then
+  log "already seeded ($MARKER exists) — nothing to do"
+  exit 0
+fi
+
+# ---------------------------------------------------------------------------
+# 1. Region — IMDSv2 token, then placement; default {{ sonarqube_region_default }}
+#    (same pattern as procal-dora-boot.sh).
+# ---------------------------------------------------------------------------
+TOKEN="$(curl -sX PUT "${IMDS}/api/token" \
+          -H "X-aws-ec2-metadata-token-ttl-seconds: 300")" \
+  || die "failed to get IMDSv2 token"
+[[ -n "$TOKEN" ]] || die "empty IMDSv2 token"
+
+REGION="$(curl -s -H "X-aws-ec2-metadata-token: $TOKEN" \
+           "${IMDS}/meta-data/placement/region")" || true
+[[ -n "$REGION" ]] || REGION="{{ sonarqube_region_default }}"
+log "region: $REGION"
+
+# ---------------------------------------------------------------------------
+# 2. Wait for sonarqube to be UP (~300s budget). First boot includes DB schema
+#    creation, which is the slow part on a t4g.medium — fail LOUD on timeout so
+#    the unit shows failed instead of silently half-seeding.
+# ---------------------------------------------------------------------------
+log "waiting for ${BASE_URL}/api/system/status == UP"
+DEADLINE=$(( $(date +%s) + 300 ))
+while true; do
+  STATUS="$(curl -fsS "${BASE_URL}/api/system/status" 2>/dev/null \
+             | jq -r '.status' 2>/dev/null)" || STATUS=""
+  [[ "$STATUS" == "UP" ]] && break
+  (( $(date +%s) < DEADLINE )) \
+    || die "sonarqube not UP within 300s (last status: '${STATUS:-unreachable}')"
+  sleep 5
+done
+log "sonarqube is UP"
+
+# ---------------------------------------------------------------------------
+# 3. Rotate the factory admin password (admin/admin ships with every install).
+# ---------------------------------------------------------------------------
+# "Aa1!" suffix satisfies the 26.x password policy (upper+lower+digit+special);
+# bare hex is lowercase-only and the change_password API rejects it with 400.
+ADMIN_PASSWORD="$(openssl rand -hex 16)Aa1!" || die "openssl rand failed"
+log "rotating default admin password"
+curl -fsS -u admin:admin -X POST "${BASE_URL}/api/users/change_password" \
+  --data-urlencode "login=admin" \
+  --data-urlencode "previousPassword=admin" \
+  --data-urlencode "password=${ADMIN_PASSWORD}" \
+  || die "failed to change default admin password (already rotated on a previous partial run? replace the box)"
+
+# ---------------------------------------------------------------------------
+# 4. Mint a global analysis token for CI scanners.
+# ---------------------------------------------------------------------------
+log "generating global analysis token 'ci-global'"
+CI_TOKEN="$(curl -fsS -u "admin:${ADMIN_PASSWORD}" \
+  -X POST "${BASE_URL}/api/user_tokens/generate" \
+  --data-urlencode "name=ci-global" \
+  --data-urlencode "type=GLOBAL_ANALYSIS_TOKEN" \
+  | jq -re '.token')" \
+  || die "failed to generate ci-global analysis token"
+
+# ---------------------------------------------------------------------------
+# 5. Publish both to Secrets Manager — the ONLY place these credentials live
+#    off-box. Values are hex/alnum so jq -n keeps the JSON well-formed.
+# ---------------------------------------------------------------------------
+log "writing credentials to Secrets Manager ${SECRET_ID}"
+SECRET_JSON="$(jq -n --arg ap "$ADMIN_PASSWORD" --arg ct "$CI_TOKEN" \
+                '{admin_password: $ap, ci_token: $ct}')"
+aws secretsmanager put-secret-value \
+  --region "$REGION" \
+  --secret-id "$SECRET_ID" \
+  --secret-string "$SECRET_JSON" >/dev/null \
+  || die "failed to put secret value to ${SECRET_ID}"
+
+touch "$MARKER"
+log "seed complete — credentials available in Secrets Manager ${SECRET_ID}"

@@ -1,0 +1,58 @@
+---
+- name: Prepare
+  hosts: all
+  gather_facts: false
+  become: true
+  tasks:
+    - name: Quiesce apt — unattended-upgrades races molecule's first apt on fresh boots
+      ansible.builtin.systemd:
+        name: "{{ item }}"
+        state: stopped
+        enabled: false
+      loop:
+        - unattended-upgrades.service
+        - apt-daily.timer
+        - apt-daily-upgrade.timer
+      failed_when: false
+
+    - name: Wait for in-flight dpkg locks to release
+      ansible.builtin.command: fuser /var/lib/dpkg/lock-frontend /var/lib/dpkg/lock
+      register: dpkg_lock
+      until: dpkg_lock.rc != 0
+      retries: 60
+      delay: 5
+      changed_when: false
+      failed_when: false
+
+    - name: Make sure python3 is installed
+      ansible.builtin.package:
+        name: python3
+        state: present
+
+    # No IAM on the molecule box (cannot put-secret-value): pre-create the placeholder profile
+    # AND the task's "creates" marker so the generate+publish task is skipped entirely.
+    # Keep this in sync with roles/openvpn/defaults/main.yaml (openvpn_clients): the task's
+    # creates guard is /etc/openvpn/client/.published-<clients joined by "-">.done, so a
+    # stale client list here silently re-enables the real (uncredentialed) aws CLI call in CI
+    # (this is exactly what happened when the role moved from a single "laptop" client to the
+    # per-person user1/user2/hamzah list but this file wasn't updated to match).
+    - name: Pre-create the client profile dir (placeholder, no box IAM here)
+      ansible.builtin.file:
+        path: /etc/openvpn/client
+        state: directory
+        mode: "0755"
+
+    - name: Pre-create a placeholder client profile (skips the publish step)
+      ansible.builtin.copy:
+        dest: /etc/openvpn/client/user1.ovpn
+        content: |
+          # molecule placeholder — the real profile is generated on the vpn
+          # box by /usr/local/bin/gen-client-ovpn.sh (needs the box IAM's
+          # PutSecretValue on procal/g1/shared/vpn-client-ovpn).
+        mode: "0600"
+
+    - name: Pre-create the publish marker (matches the role's "creates" guard for the current client list)
+      ansible.builtin.file:
+        path: /etc/openvpn/client/.published-user1-user2-hamzah.done
+        state: touch
+        mode: "0600"

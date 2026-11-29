@@ -1,0 +1,10 @@
+---
+# Per-service golden image for sonarqube. `common` is already baked into the
+# base AMI, so this playbook only layers the sonarqube role on top (JDK 21,
+# on-box PostgreSQL, pinned SonarQube zip, systemd units + boot oneshots).
+- name: Build sonarqube golden AMI
+  hosts: all
+  become: true
+  roles:
+    - role: sonarqube
+      tags: [sonarqube]

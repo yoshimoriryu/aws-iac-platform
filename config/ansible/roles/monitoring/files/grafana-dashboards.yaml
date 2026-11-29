@@ -1,0 +1,8 @@
+# Managed by ansible (roles/monitoring).
+apiVersion: 1
+providers:
+  - name: procal
+    folder: Procal
+    type: file
+    options:
+      path: /var/lib/grafana/dashboards

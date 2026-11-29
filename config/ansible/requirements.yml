@@ -1,0 +1,8 @@
+---
+roles:
+  - name: UBUNTU22-CIS
+    src: https://github.com/ansible-lockdown/UBUNTU22-CIS.git
+    scm: git
+    # PIN, never main: the bake pulls this at build time — a floating branch
+    # means upstream changes can break our bake overnight (it did, twice).
+    version: 3.0.0

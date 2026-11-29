@@ -1,0 +1,18 @@
+# /etc/sudoers.d/10-baseline
+# Managed by Ansible (standards role) - do not edit by hand.
+#
+# Baseline sudo policy for the golden AMI:
+#   - Admins escalate via the "sudo" group (membership granted elsewhere).
+#   - Password IS required (no blanket NOPASSWD).
+#   - sudo activity is logged for audit.
+#
+# App-specific sudo rules (e.g. a service account allowed to restart its own
+# unit) belong in the APP layer, not here in the golden image.
+
+# Members of the sudo group may run any command, with password.
+%sudo   ALL=(ALL:ALL)   ALL
+
+# Audit logging of sudo usage.
+Defaults   logfile="/var/log/sudo.log"
+Defaults   log_input, log_output
+Defaults   use_pty
