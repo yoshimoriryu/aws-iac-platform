@@ -1,0 +1,82 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  terraform:
+    name: terraform (fmt + validate)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_version: 1.15.7
+
+      - name: Format check
+        run: terraform fmt -check -recursive infra
+
+      - name: Validate every root module and module
+        # Backends are not configured and no AWS credentials are needed:
+        # init -backend=false only downloads providers and child modules.
+        # A shared plugin cache stops each directory from downloading its own
+        # copy of the AWS provider, which otherwise fills the runner's disk.
+        env:
+          TF_PLUGIN_CACHE_DIR: ${{ runner.temp }}/tf-plugin-cache
+        run: |
+          set -euo pipefail
+          mkdir -p "$TF_PLUGIN_CACHE_DIR"
+          fail=0
+          while read -r dir; do
+            echo "::group::$dir"
+            if ! (cd "$dir" && terraform init -backend=false -input=false -no-color >/dev/null && terraform validate -no-color); then
+              echo "::error::validate failed in $dir"
+              fail=1
+            fi
+            rm -rf "$dir/.terraform"
+            echo "::endgroup::"
+          done < <(find infra -name '*.tf' -not -path '*/.terraform/*' -exec dirname {} \; | sort -u)
+          exit "$fail"
+
+  ansible:
+    name: ansible-lint
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install ansible-lint and the collections the roles use
+        run: pip install ansible ansible-lint
+
+      - name: Lint playbooks and first-party roles
+        # Profile "min" checks that every playbook and role parses and resolves.
+        # The style rules are skipped because they fail on code that predates
+        # this CI (see the README). The vendored CIS role is not linted.
+        working-directory: config/ansible
+        run: |
+          ansible-lint --profile min \
+            playbooks/*.yml \
+            roles/alloy_tooling roles/boots roles/common roles/dora roles/maps \
+            roles/monitoring roles/openvpn roles/python roles/sonarqube
+
+  gitleaks:
+    name: gitleaks (full history)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Scan git history
+        # Pinned image in git mode: no licence key needed. Picks up .gitleaks.toml.
+        run: |
+          docker run --rm -u "$(id -u):$(id -g)" -v "$PWD:/repo" \
+            zricethezav/gitleaks:v8.30.1 git /repo --no-banner --redact
